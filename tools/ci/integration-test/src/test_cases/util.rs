@@ -21,6 +21,9 @@ pub const GPIO0: Requirement = Requirement::Gpio {
 /// Maximum deviation of an observed GPIO edge from its expected time.
 pub const EDGE_TOLERANCE: Duration = Duration::from_millis(25);
 
+/// Time apps take to draw on the screen once they run.
+pub const DRAW_TIME: Duration = Duration::from_millis(500);
+
 /// Find the last row of `process` in the process console `list` output in
 /// `out`, and return the process's PID and state.
 ///

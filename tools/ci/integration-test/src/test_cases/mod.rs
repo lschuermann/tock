@@ -7,7 +7,7 @@ mod util;
 
 pub use step::{Ctx, Step, TestOutcome, run};
 
-use crate::boards::{BOARDS, Board, GpioMode};
+use crate::boards::{BOARDS, Board, Feature, GpioMode};
 
 /// Collection of tests run by this end-to-end harness.
 ///
@@ -25,6 +25,8 @@ mod gpio_original;
 mod hello_world;
 mod hello_world_process_console;
 mod ipc_rot13;
+mod led_odd;
+mod led_odd_tock_logo;
 mod lua_hello;
 mod malloc_test01;
 mod malloc_test02;
@@ -36,6 +38,7 @@ mod process_console_stop_start;
 mod sensors;
 mod stack_size_test01;
 mod stack_size_test02;
+mod tock_logo;
 mod unexpected_rx;
 
 /// Resource a test requires a board to provide.
@@ -48,6 +51,7 @@ pub enum Requirement {
         name: &'static str,
         mode: GpioMode,
     },
+    Feature(Feature),
 }
 
 impl Requirement {
@@ -60,6 +64,7 @@ impl Requirement {
                 Some(pin) => format!("{name} at {} ({})", pin.pin, mode.as_str()),
                 None => format!("{name} (not mapped for {board})"),
             },
+            Requirement::Feature(feature) => format!("{feature:?}"),
         }
     }
 }
@@ -174,6 +179,7 @@ mod tests {
             names.sort();
             names
         };
+        assert_eq!(boards("led_odd"), ["qemu_rv64_virt"]);
         // These tests require GPIOs which only these boards map:
         assert_eq!(boards("gpio_original"), ["nrf52840dk"]);
         assert_eq!(boards("mpu_walk_region_flash"), ["nrf52840dk"]);
@@ -196,7 +202,7 @@ mod tests {
         fn uses_console(step: &Step) -> bool {
             match *step {
                 Step::Expect(_) | Step::Send(_) | Step::Check(_) => true,
-                Step::Sleep(_) | Step::Within(..) => false,
+                Step::Screen(_) | Step::Sleep(_) | Step::Within(..) => false,
             }
         }
         for tc in TESTS {

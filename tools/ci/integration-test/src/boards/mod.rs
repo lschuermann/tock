@@ -47,6 +47,9 @@ pub struct Board {
     pub tock_targets: &'static [&'static str],
     /// GPIOs of the board which tests may use.
     pub pins: &'static [BoardPin],
+    /// Features which the board provides to tests, beyond its console and
+    /// GPIOs.
+    pub features: &'static [Feature],
     /// Upper bounds on the duration of certain board-specific operations.
     pub timing: Timing,
     /// Open the board for running tests.
@@ -95,6 +98,7 @@ impl AttachedDut {
             Requirement::Gpio { name, mode } => (self.board.pin(name))
                 .and_then(|pin| self.config.gpio.get(pin.pin))
                 .is_some_and(|wiring| wiring.supports(mode)),
+            Requirement::Feature(Feature::Display) => true,
         }
     }
 }
@@ -178,6 +182,14 @@ pub struct Timing {
     pub expect: Duration,
 }
 
+/// Feature of a board, beyond its console and GPIOs, which tests may require.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// The board has a screen, which its backend captures through
+    /// [`Dut::screen`].
+    Display,
+}
+
 impl Board {
     /// Look up a board in [`BOARDS`] by name.
     ///
@@ -210,6 +222,7 @@ impl Board {
         match requirement {
             Requirement::Uart => true,
             Requirement::Gpio { name, .. } => self.pin(name).is_some(),
+            Requirement::Feature(feature) => self.features.contains(&feature),
         }
     }
 
@@ -379,6 +392,13 @@ pub trait Dut {
     /// Return the device's GPIO with the logical name `name`, or an error if
     /// the device has no such GPIO, or it fails to open.
     fn gpio(&mut self, name: &str) -> Result<&mut dyn Gpio>;
+    /// Capture the device's screen as a PPM image.
+    ///
+    /// The default implementation returns an error, for devices without a
+    /// screen.
+    fn screen(&mut self) -> Result<Vec<u8>> {
+        bail!("{} has no screen", self.board())
+    }
 }
 
 #[cfg(test)]

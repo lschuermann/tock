@@ -31,6 +31,7 @@ pub static NRF52840DK: Board = Board {
         // Userspace GPIO pin 0:
         BoardPin::new("gpio0", "P1.01"),
     ],
+    features: &[],
     timing: Timing {
         flash: Duration::from_secs(30),
         boot: Duration::from_secs(5),
@@ -47,6 +48,7 @@ pub static NRF52DK: Board = Board {
     kernel: "target/thumbv7em-none-eabi/release/nrf52dk.bin",
     tock_targets: &["cortex-m4"],
     pins: &[],
+    features: &[],
     timing: Timing {
         flash: Duration::from_secs(30),
         boot: Duration::from_secs(5),

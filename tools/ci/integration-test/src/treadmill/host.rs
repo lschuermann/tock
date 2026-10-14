@@ -122,6 +122,7 @@ fn dut_condition(requirement: Requirement) -> String {
         // Host specs do not wire GPIOs to the host yet (see
         // `DutSpec::attached`):
         Requirement::Gpio { .. } => "false".to_string(),
+        Requirement::Feature(_) => "true".to_string(),
     }
 }
 
