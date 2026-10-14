@@ -14,7 +14,7 @@
 
 use crate::boards::helpers::console_buffer::ConsoleBuffer;
 use crate::boards::helpers::{command, tockloader};
-use crate::boards::{BOARDS, Board, Dut, Feature, Gpio, Open, Timing, Uart};
+use crate::boards::{BOARDS, Board, BoardPin, Dut, Feature, Gpio, GpioMode, Open, Timing, Uart};
 use anyhow::{Context, Result, anyhow, bail};
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
@@ -38,7 +38,14 @@ pub static RV64_VIRT: Board = Board {
     dir: "boards/configurations/qemu_rv64_virt/qemu_rv64_virt-test-ci",
     kernel: "target/riscv64imac-unknown-none-elf/release/qemu_rv64_virt-test-ci.bin",
     tock_targets: &["$(QEMU_RV64_VIRT_TOCK_TARGETS)"],
-    pins: &[],
+    // Keys which the kernel maps to buttons, which are active (pressed) while
+    // the key is held down:
+    pins: &[
+        BoardPin::new("button0", "up").active_high(),
+        BoardPin::new("button1", "backspace").active_high(),
+        BoardPin::new("button2", "down").active_high(),
+        BoardPin::new("button3", "ret").active_high(),
+    ],
     features: &[Feature::Display],
     timing: TIMING,
     open: Open::Virtual(|tock| {
@@ -102,6 +109,10 @@ pub struct Qemu {
     qmp: Option<BufReader<UnixStream>>,
     console: Option<UnixStream>,
     output: ConsoleBuffer,
+    /// Key of the GPIO which [`Dut::gpio`] returned last.
+    key: &'static str,
+    /// Keys which are held down.
+    held: Vec<&'static str>,
 }
 
 impl Qemu {
@@ -115,6 +126,8 @@ impl Qemu {
             qmp: None,
             console: None,
             output: ConsoleBuffer::new(),
+            key: "",
+            held: Vec::new(),
         }
     }
 
@@ -244,8 +257,11 @@ impl Dut for Qemu {
         Some(self)
     }
 
-    fn gpio(&mut self, _name: &str) -> Result<&mut dyn Gpio> {
-        bail!("{} has no GPIOs", self.board)
+    fn gpio(&mut self, name: &str) -> Result<&mut dyn Gpio> {
+        let pin = (self.board.pin(name))
+            .with_context(|| format!("{} has no GPIO {name:?}", self.board))?;
+        self.key = pin.pin;
+        Ok(self)
     }
 
     fn screen(&mut self) -> Result<Vec<u8>> {
@@ -253,6 +269,38 @@ impl Dut for Qemu {
         let path = dir.path().join("screen.ppm");
         self.qmp("screendump", json!({ "filename": path }))?;
         Ok(fs_err::read(&path)?)
+    }
+}
+
+/// Button, which is pressed by holding down the key which the kernel maps to
+/// it.
+impl Gpio for Qemu {
+    fn configure(&mut self, mode: GpioMode) -> Result<()> {
+        match mode {
+            GpioMode::DigitalIn => self.drive(false),
+            GpioMode::DigitalOut => Ok(()),
+        }
+    }
+
+    fn drive(&mut self, down: bool) -> Result<()> {
+        let key = self.key;
+        if self.held.contains(&key) == down {
+            return Ok(());
+        }
+        let event = json!({ "down": down, "key": { "type": "qcode", "data": key } });
+        self.qmp(
+            "input-send-event",
+            json!({ "events": [{ "type": "key", "data": event }] }),
+        )?;
+        match down {
+            true => self.held.push(key),
+            false => self.held.retain(|k| *k != key),
+        }
+        Ok(())
+    }
+
+    fn read(&mut self) -> Result<bool> {
+        Err(anyhow!("a key cannot be read"))
     }
 }
 

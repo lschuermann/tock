@@ -9,6 +9,7 @@
 use super::Step::Within;
 use super::util::BUTTON0;
 use super::{Ctx, Requirement, TESTS, TestCase};
+use crate::boards::qemu;
 use anyhow::{Result, bail};
 use std::time::Duration;
 
@@ -17,7 +18,7 @@ static FLASH: TestCase = TestCase {
     id: "mpu_walk_region_flash",
     requires: &[Requirement::Uart, BUTTON0],
     apps: &["tests/mpu/mpu_walk_region"],
-    unsupported: &[],
+    unsupported: &[(&qemu::RV64_VIRT, "checks for a Cortex-M fault report")],
     steps: &[Within(Duration::from_secs(20), |ctx| {
         check_overrun_fault(ctx, "memory", "flash")
     })],
@@ -28,7 +29,7 @@ static MEMORY: TestCase = TestCase {
     id: "mpu_walk_region_memory",
     requires: &[Requirement::Uart, BUTTON0],
     apps: &["tests/mpu/mpu_walk_region"],
-    unsupported: &[],
+    unsupported: &[(&qemu::RV64_VIRT, "checks for a Cortex-M fault report")],
     steps: &[Within(Duration::from_secs(20), |ctx| {
         check_overrun_fault(ctx, "flash", "memory")
     })],

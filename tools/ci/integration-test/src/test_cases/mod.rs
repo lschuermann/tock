@@ -17,6 +17,7 @@ use crate::boards::{BOARDS, Board, Feature, GpioMode};
 #[linkme::distributed_slice]
 pub static TESTS: [TestCase];
 
+mod button_print;
 mod c_hello_and_printf_long;
 mod console;
 mod console_timeout;
@@ -180,9 +181,9 @@ mod tests {
             names
         };
         assert_eq!(boards("led_odd"), ["qemu_rv64_virt"]);
-        // These tests require GPIOs which only these boards map:
+        assert_eq!(boards("button_print"), ["nrf52840dk", "qemu_rv64_virt"]);
+        // This test requires `gpio0`, which only this board maps:
         assert_eq!(boards("gpio_original"), ["nrf52840dk"]);
-        assert_eq!(boards("mpu_walk_region_flash"), ["nrf52840dk"]);
         assert_eq!(boards("hello_world").len(), BOARDS.len());
     }
 

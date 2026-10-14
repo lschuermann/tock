@@ -310,7 +310,8 @@ pub struct BoardPin {
     /// Logical name of the GPIO (e.g., `button0`).
     pub name: &'static str,
     /// Backend's name for the GPIO (e.g., the pin name in the board's
-    /// schematic, as wired by `--dut`).
+    /// schematic, as wired by `--dut`, or the QEMU key which stands in for a
+    /// button).
     pub pin: &'static str,
     /// Level of the pin while the component connected to it (e.g., a button or
     /// an LED) is active, if one is connected.
@@ -332,6 +333,15 @@ impl BoardPin {
     pub const fn active_low(self) -> Self {
         BoardPin {
             active: Some(Level::Low),
+            ..self
+        }
+    }
+
+    /// Return this GPIO, with a component which is active while the pin is
+    /// high.
+    pub const fn active_high(self) -> Self {
+        BoardPin {
+            active: Some(Level::High),
             ..self
         }
     }

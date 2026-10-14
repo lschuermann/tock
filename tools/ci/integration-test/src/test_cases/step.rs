@@ -31,6 +31,8 @@ use std::time::{Duration, Instant};
 const TYPING_DELAY: Duration = Duration::from_millis(10);
 /// Interval at which GPIOs are polled.
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
+/// Time for the device to react to a change of a GPIO input.
+pub const SETTLE: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Copy)]
 pub enum Step {
