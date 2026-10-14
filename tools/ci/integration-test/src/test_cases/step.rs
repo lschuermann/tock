@@ -16,7 +16,7 @@
 //! path, independent of the speed of the device.
 
 use super::{Requirement, TestCase};
-use crate::boards::{Dut, Gpio, GpioMode, Level, Timing, Uart};
+use crate::boards::{Board, Dut, Gpio, GpioMode, Level, Timing, Uart};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use log::{debug, info};
 use serde::Serialize;
@@ -24,6 +24,9 @@ use std::mem;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// Delay after each byte typed on the console. Consoles may drop input which
+/// arrives faster than they process it.
+const TYPING_DELAY: Duration = Duration::from_millis(10);
 /// Interval at which GPIOs are polled.
 const POLL_INTERVAL: Duration = Duration::from_millis(1);
 
@@ -31,6 +34,13 @@ const POLL_INTERVAL: Duration = Duration::from_millis(1);
 pub enum Step {
     /// Wait for the given text on the console.
     Expect(&'static str),
+    /// Type the given text on the console.
+    Send(&'static str),
+    /// Check the console output received by `Expect` steps since the last
+    /// `Check`.
+    Check(fn(&str, &Board) -> Result<()>),
+    /// Sleep for the given duration.
+    Sleep(Duration),
     /// Run procedural code, which may charge up to the given budget.
     Within(Duration, fn(&mut Ctx) -> Result<()>),
 }
@@ -40,9 +50,16 @@ impl Step {
     pub fn cost(&self, timing: &Timing) -> Duration {
         match *self {
             Step::Expect(_) => timing.expect,
-            Step::Within(budget, _) => budget,
+            Step::Send(text) => typing_time(text),
+            Step::Check(_) => Duration::ZERO,
+            Step::Sleep(duration) | Step::Within(duration, _) => duration,
         }
     }
+}
+
+/// Return the time it takes to type `text` on the console.
+fn typing_time(text: &str) -> Duration {
+    TYPING_DELAY * text.len() as u32
 }
 
 /// Return an error if the operation `what`, which started at `start`, took
@@ -106,6 +123,7 @@ pub fn run(dut: &mut dyn Dut, case: &TestCase, kernel: &Path, apps: &[&Path]) ->
         dut,
         requires: case.requires,
         timing,
+        output: String::new(),
         boot: timing.boot,
         budget: None,
     };
@@ -128,6 +146,8 @@ pub struct Ctx<'a> {
     dut: &'a mut dyn Dut,
     requires: &'static [Requirement],
     timing: &'static Timing,
+    /// Console output received by `Expect` steps since the last `Check`.
+    output: String,
     /// Boot time which the test has not waited for yet. This time is added to
     /// the timeout of the next wait.
     boot: Duration,
@@ -139,6 +159,9 @@ impl Ctx<'_> {
     fn step(&mut self, step: &Step) -> Result<()> {
         match *step {
             Step::Expect(needle) => self.expect(needle).map(drop),
+            Step::Send(text) => self.send(text),
+            Step::Check(check) => check(&mem::take(&mut self.output), self.board()),
+            Step::Sleep(duration) => self.sleep(duration),
             Step::Within(budget, run) => {
                 self.budget = Some(budget);
                 let result = run(self);
@@ -168,6 +191,11 @@ impl Ctx<'_> {
         }
     }
 
+    /// Return the board the test runs on.
+    pub fn board(&self) -> &'static Board {
+        self.dut.board()
+    }
+
     fn uart(&mut self) -> Result<&mut dyn Uart> {
         ensure!(
             self.requires.contains(&Requirement::Uart),
@@ -181,7 +209,15 @@ impl Ctx<'_> {
     pub fn expect(&mut self, needle: &str) -> Result<String> {
         self.charge(self.timing.expect)?;
         let timeout = self.timing.expect + mem::take(&mut self.boot);
-        self.uart()?.wait_for(needle, timeout)
+        let out = self.uart()?.wait_for(needle, timeout)?;
+        self.output.push_str(&out);
+        Ok(out)
+    }
+
+    /// Type `text` on the console.
+    pub fn send(&mut self, text: &str) -> Result<()> {
+        self.charge(typing_time(text))?;
+        self.uart()?.write_slowly(text.as_bytes(), TYPING_DELAY)
     }
 
     /// Sleep for `duration`.
@@ -306,6 +342,9 @@ mod tests {
     }
 
     impl Uart for Console {
+        fn send(&mut self, _: &[u8]) -> Result<()> {
+            Ok(())
+        }
         fn receive_until(&mut self, needle: &str, _: Duration) -> Result<String> {
             (self.output.take_through(needle)).ok_or_else(|| anyhow!("no {needle:?}"))
         }
@@ -345,6 +384,7 @@ mod tests {
             id: "test",
             requires,
             apps: &[],
+            unsupported: &[],
             steps,
         };
         let mut console = Console {
@@ -372,24 +412,43 @@ mod tests {
     fn costs_add_up() {
         const STEPS: &[Step] = &[
             Expect("a"),
+            Send("ab"),
+            Check(|_, _| Ok(())),
+            Sleep(Duration::from_secs(1)),
             Expect("b"),
             Within(Duration::from_secs(7), |_| Ok(())),
         ];
         let t = timing();
         assert_eq!(
             STEPS.iter().map(|step| step.cost(t)).sum::<Duration>(),
-            2 * t.expect + Duration::from_secs(7)
+            2 * t.expect + Duration::from_millis(20) + Duration::from_secs(8)
+        );
+    }
+
+    #[test]
+    fn check_sees_the_output_since_the_last_check() {
+        const STEPS: &[Step] = &[
+            Expect("a"),
+            Check(|out, _| (out == "a").then_some(()).ok_or_else(|| anyhow!("{out}"))),
+            Expect("b"),
+            Expect("c"),
+            Check(|out, _| (out == "bc").then_some(()).ok_or_else(|| anyhow!("{out}"))),
+        ];
+        assert_eq!(
+            run_on("abc", &[Requirement::Uart], STEPS),
+            TestOutcome::Passed
         );
     }
 
     #[test]
     fn within_charges_its_budget() {
         const STEPS: &[Step] = &[Within(Duration::from_secs(4), |ctx| {
+            ctx.send("ab")?;
             ctx.expect("a")?;
             ctx.expect("b").map(drop)
         })];
         let expect = timing().expect;
-        let left = Duration::from_secs(4) - expect;
+        let left = Duration::from_secs(4) - Duration::from_millis(20) - expect;
         assert_eq!(
             run_on("ab", &[Requirement::Uart], STEPS),
             failed(&format!(

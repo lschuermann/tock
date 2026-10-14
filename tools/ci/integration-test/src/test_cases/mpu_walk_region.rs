@@ -17,6 +17,7 @@ static FLASH: TestCase = TestCase {
     id: "mpu_walk_region_flash",
     requires: &[Requirement::Uart, BUTTON0],
     apps: &["tests/mpu/mpu_walk_region"],
+    unsupported: &[],
     steps: &[Within(Duration::from_secs(20), |ctx| {
         check_overrun_fault(ctx, "memory", "flash")
     })],
@@ -27,6 +28,7 @@ static MEMORY: TestCase = TestCase {
     id: "mpu_walk_region_memory",
     requires: &[Requirement::Uart, BUTTON0],
     apps: &["tests/mpu/mpu_walk_region"],
+    unsupported: &[],
     steps: &[Within(Duration::from_secs(20), |ctx| {
         check_overrun_fault(ctx, "flash", "memory")
     })],

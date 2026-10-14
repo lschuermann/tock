@@ -12,6 +12,7 @@ static TEST: TestCase = TestCase {
     id: "gpio_original",
     requires: &[Requirement::Uart, GPIO0],
     apps: &["tests/gpio/gpio_original"],
+    unsupported: &[],
     steps: &[
         Expect("Periodically toggling pin"),
         // The app toggles userspace GPIO pin 0 every second.
