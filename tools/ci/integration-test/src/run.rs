@@ -35,7 +35,7 @@ pub struct Args {
     #[arg(long, conflicts_with = "artifacts_dir")]
     libtock_c: Option<PathBuf>,
     /// DUT attached to this host, as
-    /// `<board>[,probe=<serial>][,console=<device>][,gpio=<pin>:controller=<name>[:<setting>]...]...`
+    /// `<board>[,probe=<serial>][,console=<device>][,usb][,gpio=<pin>:controller=<name>[:<setting>]...]...`
     /// (may be repeated)
     #[arg(long, value_name = "DUT")]
     dut: Vec<AttachedDut>,
