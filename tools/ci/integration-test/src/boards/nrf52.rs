@@ -7,9 +7,10 @@
 //! Uses `openocd` to flash the boards, and connects to the target using the
 //! J-Link's serial port.
 
+use crate::boards::helpers::dut_gpios::DutGpios;
 use crate::boards::helpers::serial::SerialUart;
 use crate::boards::helpers::{command, openocd, tockloader};
-use crate::boards::{BOARDS, Board, Dut, DutConfig, Open, Timing, Uart};
+use crate::boards::{BOARDS, Board, BoardPin, Dut, DutConfig, Gpio, Open, Timing, Uart};
 use anyhow::{Context, Result};
 use std::path::Path;
 use std::process::Command;
@@ -22,6 +23,14 @@ pub static NRF52840DK: Board = Board {
     dir: "boards/nordic/nrf52840dk",
     kernel: "target/thumbv7em-none-eabi/release/nrf52840dk.bin",
     tock_targets: &["cortex-m4"],
+    pins: &[
+        BoardPin::new("led0", "P0.13").active_low(),
+        BoardPin::new("led1", "P0.14").active_low(),
+        BoardPin::new("button0", "P0.11").active_low(),
+        BoardPin::new("button1", "P0.12").active_low(),
+        // Userspace GPIO pin 0:
+        BoardPin::new("gpio0", "P1.01"),
+    ],
     timing: Timing {
         flash: Duration::from_secs(30),
         boot: Duration::from_secs(5),
@@ -37,6 +46,7 @@ pub static NRF52DK: Board = Board {
     dir: "boards/nordic/nrf52dk",
     kernel: "target/thumbv7em-none-eabi/release/nrf52dk.bin",
     tock_targets: &["cortex-m4"],
+    pins: &[],
     timing: Timing {
         flash: Duration::from_secs(30),
         boot: Duration::from_secs(5),
@@ -53,14 +63,17 @@ pub struct Nrf52Board {
     board: &'static Board,
     dut: DutConfig,
     console: Option<SerialUart>,
+    gpios: DutGpios,
 }
 
 impl Nrf52Board {
     pub fn new(board: &'static Board, dut: DutConfig) -> Self {
+        let gpios = DutGpios::new(board, dut.gpio.clone());
         Nrf52Board {
             board,
             dut,
             console: None,
+            gpios,
         }
     }
 
@@ -117,10 +130,15 @@ impl Dut for Nrf52Board {
 
     fn reset(&mut self) -> Result<()> {
         self.console = None;
+        self.gpios.close();
         Ok(())
     }
 
     fn uart(&mut self) -> Option<&mut dyn Uart> {
         self.console.as_mut().map(|c| c as &mut dyn Uart)
+    }
+
+    fn gpio(&mut self, name: &str) -> Result<&mut dyn Gpio> {
+        self.gpios.get(name)
     }
 }

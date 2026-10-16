@@ -3,10 +3,11 @@
 // Copyright Tock Contributors 2026.
 
 mod step;
+mod util;
 
-pub use step::{Step, TestOutcome, run};
+pub use step::{Ctx, Step, TestOutcome, run};
 
-use crate::boards::{BOARDS, Board};
+use crate::boards::{BOARDS, Board, GpioMode};
 
 /// Collection of tests run by this end-to-end harness.
 ///
@@ -16,20 +17,32 @@ use crate::boards::{BOARDS, Board};
 #[linkme::distributed_slice]
 pub static TESTS: [TestCase];
 
+mod gpio_original;
 mod hello_world;
+mod mpu_walk_region;
 
 /// Resource a test requires a board to provide.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
     Uart,
+    /// GPIO with the logical name `name` (see [`Board::pins`]), which the
+    /// host uses in `mode`.
+    Gpio {
+        name: &'static str,
+        mode: GpioMode,
+    },
 }
 
 impl Requirement {
-    /// Return a short description of what this requirement requires of a
-    /// board.
-    pub fn describe(&self) -> String {
+    /// Return a short description of what this requirement requires of
+    /// `board`.
+    pub fn describe(&self, board: &Board) -> String {
         match *self {
             Requirement::Uart => "console".to_string(),
+            Requirement::Gpio { name, mode } => match board.pin(name) {
+                Some(pin) => format!("{name} at {} ({})", pin.pin, mode.as_str()),
+                None => format!("{name} (not mapped for {board})"),
+            },
         }
     }
 }
@@ -94,16 +107,23 @@ mod tests {
     use super::{BOARDS, Requirement, Step, TESTS};
     use crate::boards::qemu;
 
+    /// Check that each test file registers a test with its name, or tests
+    /// whose ids extend its name (e.g., `mpu_walk_region.rs` registers
+    /// `mpu_walk_region_flash` and `mpu_walk_region_memory`).
     #[test]
     fn every_test_file_is_registered() {
         let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/src/test_cases");
         for entry in std::fs::read_dir(dir).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_stem().unwrap().to_str().unwrap();
-            if !["mod", "step"].contains(&name) {
+            if !["mod", "step", "util"].contains(&name) {
+                let named = |id: &str| {
+                    (id.strip_prefix(name))
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with('_'))
+                };
                 assert!(
-                    TESTS.iter().any(|t| t.id == name),
-                    "{name}.rs registers no test with id {name:?}"
+                    TESTS.iter().any(|t| named(t.id)),
+                    "{name}.rs registers no test with id {name:?} or {name:?}_<suffix>"
                 );
             }
         }
@@ -111,10 +131,15 @@ mod tests {
 
     #[test]
     fn boards_follow_from_requirements() {
-        let boards = |id: &str| -> Vec<_> {
+        let boards = |id: &str| -> Vec<&str> {
             let tc = TESTS.iter().find(|t| t.id == id).unwrap();
-            tc.boards().collect()
+            let mut names: Vec<&str> = tc.boards().map(|b| b.name).collect();
+            names.sort();
+            names
         };
+        // These tests require GPIOs which only these boards map:
+        assert_eq!(boards("gpio_original"), ["nrf52840dk"]);
+        assert_eq!(boards("mpu_walk_region_flash"), ["nrf52840dk"]);
         assert_eq!(boards("hello_world").len(), BOARDS.len());
     }
 
@@ -127,11 +152,14 @@ mod tests {
         assert_eq!(ids.len(), len, "a test id is used twice");
     }
 
+    /// Check that steps which use the console require `Uart`. `Within` steps
+    /// check the resources they use while they run.
     #[test]
     fn console_steps_require_uart() {
         fn uses_console(step: &Step) -> bool {
             match *step {
                 Step::Expect(_) => true,
+                Step::Within(..) => false,
             }
         }
         for tc in TESTS {

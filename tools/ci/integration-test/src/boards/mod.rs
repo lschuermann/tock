@@ -7,7 +7,9 @@ pub mod nrf52;
 pub mod qemu;
 
 use crate::test_cases::Requirement;
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use helpers::gpio_wiring::GpioPinSpec;
+use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Duration;
 
@@ -43,6 +45,8 @@ pub struct Board {
     /// Entries can reference variables from libtock-c's `Configuration.mk` as
     /// those get expanded by the call to `make`.
     pub tock_targets: &'static [&'static str],
+    /// GPIOs of the board which tests may use.
+    pub pins: &'static [BoardPin],
     /// Upper bounds on the duration of certain board-specific operations.
     pub timing: Timing,
     /// Open the board for running tests.
@@ -82,6 +86,9 @@ impl AttachedDut {
     pub fn satisfies(&self, requirement: Requirement) -> bool {
         match requirement {
             Requirement::Uart => self.config.console.is_some(),
+            Requirement::Gpio { name, mode } => (self.board.pin(name))
+                .and_then(|pin| self.config.gpio.get(pin.pin))
+                .is_some_and(|wiring| wiring.supports(mode)),
         }
     }
 }
@@ -95,6 +102,9 @@ pub struct DutConfig {
     /// Path of the serial port of the board's UART console (e.g.,
     /// `/dev/ttyACM0`).
     pub console: Option<String>,
+    /// GPIOs of the board which are wired to the host, by the board's own pin
+    /// name (e.g., `P0.13`).
+    pub gpio: BTreeMap<String, GpioPinSpec>,
 }
 
 impl DutConfig {
@@ -109,7 +119,10 @@ impl std::str::FromStr for AttachedDut {
     type Err = anyhow::Error;
 
     /// Parse an [`AttachedDut`] from a string description of the form
-    /// `<board>[,probe=<serial>][,console=<device>]`.
+    /// `<board>[,probe=<serial>][,console=<device>][,gpio=<wiring>]...`.
+    ///
+    /// The controllers of the GPIOs are resolved by
+    /// [`resolve`](helpers::gpio_wiring::resolve).
     fn from_str(s: &str) -> Result<Self> {
         let mut fields = s.split(',');
 
@@ -123,8 +136,16 @@ impl std::str::FromStr for AttachedDut {
             match field.split_once('=') {
                 Some(("probe", serial)) => config.probe = Some(serial.to_string()),
                 Some(("console", device)) => config.console = Some(device.to_string()),
+                Some(("gpio", wiring)) => {
+                    let (pin, spec) = GpioPinSpec::parse(wiring)?;
+                    ensure!(
+                        config.gpio.insert(pin.clone(), spec).is_none(),
+                        "pin {pin} of {board} is wired twice"
+                    );
+                }
                 _ => bail!(
-                    "unknown DUT setting {field:?}, expected probe=<serial> or console=<device>"
+                    "unknown DUT setting {field:?}, expected probe=<serial>, console=<device> \
+                     or gpio=<wiring>"
                 ),
             }
         }
@@ -176,7 +197,14 @@ impl Board {
     pub fn provides(&self, requirement: Requirement) -> bool {
         match requirement {
             Requirement::Uart => true,
+            Requirement::Gpio { name, .. } => self.pin(name).is_some(),
         }
+    }
+
+    /// Return the GPIO with the logical name `name`, or `None` if the board has
+    /// no such GPIO.
+    pub fn pin(&self, name: &str) -> Option<&'static BoardPin> {
+        self.pins.iter().find(|pin| pin.name == name)
     }
 }
 
@@ -236,6 +264,73 @@ pub trait Uart {
     }
 }
 
+/// GPIO of a board, which tests refer to by its logical name.
+#[derive(Debug)]
+pub struct BoardPin {
+    /// Logical name of the GPIO (e.g., `button0`).
+    pub name: &'static str,
+    /// Backend's name for the GPIO (e.g., the pin name in the board's
+    /// schematic, as wired by `--dut`).
+    pub pin: &'static str,
+    /// Level of the pin while the component connected to it (e.g., a button or
+    /// an LED) is active, if one is connected.
+    pub active: Option<Level>,
+}
+
+impl BoardPin {
+    /// Return the GPIO with the logical name `name` at `pin`.
+    pub const fn new(name: &'static str, pin: &'static str) -> Self {
+        BoardPin {
+            name,
+            pin,
+            active: None,
+        }
+    }
+
+    /// Return this GPIO, with a component which is active while the pin is
+    /// low.
+    pub const fn active_low(self) -> Self {
+        BoardPin {
+            active: Some(Level::Low),
+            ..self
+        }
+    }
+}
+
+/// Level of a digital signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Level {
+    Low,
+    High,
+}
+
+/// Mode of a GPIO, as seen from the host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpioMode {
+    DigitalIn,
+    DigitalOut,
+}
+
+impl GpioMode {
+    /// Return the name of the mode in the `modes` of a wired GPIO.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            GpioMode::DigitalIn => "digital_in",
+            GpioMode::DigitalOut => "digital_out",
+        }
+    }
+}
+
+/// GPIO of a device, driven or read by the host.
+pub trait Gpio {
+    /// Configure the GPIO in `mode`.
+    fn configure(&mut self, mode: GpioMode) -> Result<()>;
+    /// Drive the GPIO high or low.
+    fn drive(&mut self, high: bool) -> Result<()>;
+    /// Read the level of the GPIO.
+    fn read(&mut self) -> Result<bool>;
+}
+
 /// Device under test.
 ///
 /// Whereas a [`Board`] statically describes a board "kind", a `Dut` is a single
@@ -254,6 +349,9 @@ pub trait Dut {
     fn reset(&mut self) -> Result<()>;
     /// Return the device's console, or `None` if the device has no console.
     fn uart(&mut self) -> Option<&mut dyn Uart>;
+    /// Return the device's GPIO with the logical name `name`, or an error if
+    /// the device has no such GPIO, or it fails to open.
+    fn gpio(&mut self, name: &str) -> Result<&mut dyn Gpio>;
 }
 
 #[cfg(test)]
@@ -268,14 +366,52 @@ mod tests {
         assert_eq!(dut.config.probe.as_deref(), Some("123"));
         assert!("nrf52840dk,baud=9600".parse::<AttachedDut>().is_err());
         assert!("qemu_rv64_virt".parse::<AttachedDut>().is_err());
+        // Pins which are wired twice:
+        assert!(
+            "nrf52840dk,gpio=P0.11:controller=rp1,gpio=P0.11:controller=rp1"
+                .parse::<AttachedDut>()
+                .is_err()
+        );
     }
 
     #[test]
-    fn a_console_needs_a_console_device() {
-        let with: AttachedDut = "nrf52840dk,console=/dev/ttyACM0".parse().unwrap();
+    fn duts_satisfy_what_they_are_wired_for() {
+        use super::GpioMode::{DigitalIn, DigitalOut};
+        use super::helpers::gpio_wiring::{NamedGpioController, resolve};
+        use crate::test_cases::Requirement;
+
+        // An nRF52840DK with a console. Its `button0` (`P0.11`) supports
+        // `digital_out` on a `linux-gpiochip` controller, `button1` (`P0.12`)
+        // only on another driver, and `led0` (`P0.13`) only `digital_in`:
+        let controllers: Vec<NamedGpioController> = vec![
+            "rp1,driver=linux-gpiochip".parse().unwrap(),
+            "exp,driver=some-future-driver".parse().unwrap(),
+        ];
+        let mut duts: Vec<AttachedDut> = vec![
+            "nrf52840dk,console=/dev/ttyACM0,\
+             gpio=P0.11:controller=rp1:modes=digital_out,\
+             gpio=P0.12:controller=exp:modes=digital_out,\
+             gpio=P0.13:controller=rp1:modes=digital_in"
+                .parse()
+                .unwrap(),
+        ];
+        resolve(&mut duts, &controllers).unwrap();
+        let dut = &duts[0];
+        let gpio = |name, mode| Requirement::Gpio { name, mode };
+
+        assert!(dut.satisfies(Requirement::Uart));
+        assert!(dut.satisfies(gpio("button0", DigitalOut)));
+        assert!(dut.satisfies(gpio("led0", DigitalIn)));
+        // A controller which the harness cannot drive:
+        assert!(!dut.satisfies(gpio("button1", DigitalOut)));
+        // A mode which the host does not support:
+        assert!(!dut.satisfies(gpio("led0", DigitalOut)));
+        // GPIOs which are not wired, or not mapped by the backend:
+        assert!(!dut.satisfies(gpio("led1", DigitalIn)));
+        assert!(!dut.satisfies(gpio("no-such-gpio", DigitalIn)));
+
         let without: AttachedDut = "nrf52840dk".parse().unwrap();
-        assert!(with.satisfies(crate::test_cases::Requirement::Uart));
-        assert!(!without.satisfies(crate::test_cases::Requirement::Uart));
+        assert!(!without.satisfies(Requirement::Uart));
     }
 
     #[test]

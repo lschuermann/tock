@@ -8,22 +8,31 @@
 //! step ([`Step::cost`]) is the longest time it may take on a board when all of
 //! its waits time out. It is computed from the board's [`Timing`].
 //!
-//! Each step is bounded by its own cost, and there is no overall deadline. Time
-//! spent on the host between steps is not accounted for.
+//! [`Step::Within`] runs procedural code, which declares its cost as a fixed
+//! budget. Each primitive the code calls charges its cost on the board against
+//! this budget before it runs, and fails the test if the budget does not cover
+//! it. The charged cost only depends on the board and the path the code takes.
+//! Thus, a budget which is too short fails every run on a board that takes this
+//! path, independent of the speed of the device.
 
 use super::{Requirement, TestCase};
-use crate::boards::{Dut, Timing, Uart};
-use anyhow::{Result, anyhow, ensure};
-use log::info;
+use crate::boards::{Dut, Gpio, GpioMode, Level, Timing, Uart};
+use anyhow::{Context, Result, anyhow, bail, ensure};
+use log::{debug, info};
 use serde::Serialize;
 use std::mem;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
+/// Interval at which GPIOs are polled.
+const POLL_INTERVAL: Duration = Duration::from_millis(1);
+
 #[derive(Clone, Copy)]
 pub enum Step {
     /// Wait for the given text on the console.
     Expect(&'static str),
+    /// Run procedural code, which may charge up to the given budget.
+    Within(Duration, fn(&mut Ctx) -> Result<()>),
 }
 
 impl Step {
@@ -31,6 +40,7 @@ impl Step {
     pub fn cost(&self, timing: &Timing) -> Duration {
         match *self {
             Step::Expect(_) => timing.expect,
+            Step::Within(budget, _) => budget,
         }
     }
 }
@@ -87,7 +97,14 @@ pub fn run(dut: &mut dyn Dut, case: &TestCase, kernel: &Path, apps: &[&Path]) ->
         requires: case.requires,
         timing,
         boot: timing.boot,
+        budget: None,
     };
+    // Opening the GPIOs fails if the host's wiring does, which the test is not
+    // responsible for:
+    if let Err(e) = ctx.release_all() {
+        let reason = format!("{e:#}");
+        return TestOutcome::InfraFailed { reason };
+    }
     match case.steps.iter().try_for_each(|step| ctx.step(step)) {
         Ok(()) => TestOutcome::Passed,
         Err(e) => TestOutcome::Failed {
@@ -96,19 +113,48 @@ pub fn run(dut: &mut dyn Dut, case: &TestCase, kernel: &Path, apps: &[&Path]) ->
     }
 }
 
-struct Ctx<'a> {
+/// State of a running test, which is passed to the code of [`Step::Within`].
+pub struct Ctx<'a> {
     dut: &'a mut dyn Dut,
     requires: &'static [Requirement],
     timing: &'static Timing,
     /// Boot time which the test has not waited for yet. This time is added to
     /// the timeout of the next wait.
     boot: Duration,
+    /// Budget remaining for the running `Within` step, if any.
+    budget: Option<Duration>,
 }
 
 impl Ctx<'_> {
     fn step(&mut self, step: &Step) -> Result<()> {
         match *step {
             Step::Expect(needle) => self.expect(needle).map(drop),
+            Step::Within(budget, run) => {
+                self.budget = Some(budget);
+                let result = run(self);
+                self.budget = None;
+                result
+            }
+        }
+    }
+
+    /// Charge `time` against the budget of the running `Within` step.
+    ///
+    /// Outside of a `Within` step, costs are known statically and nothing is
+    /// charged.
+    fn charge(&mut self, time: Duration) -> Result<()> {
+        let Some(budget) = &mut self.budget else {
+            return Ok(());
+        };
+        match budget.checked_sub(time) {
+            Some(left) => {
+                *budget = left;
+                Ok(())
+            }
+            None => bail!(
+                "Within budget too short on {}: needs {time:?} more, {budget:?} left",
+                self.dut.board()
+            ),
         }
     }
 
@@ -122,9 +168,118 @@ impl Ctx<'_> {
 
     /// Wait for `needle` on the console. This returns the output up to and
     /// including `needle`.
-    fn expect(&mut self, needle: &str) -> Result<String> {
+    pub fn expect(&mut self, needle: &str) -> Result<String> {
+        self.charge(self.timing.expect)?;
         let timeout = self.timing.expect + mem::take(&mut self.boot);
         self.uart()?.wait_for(needle, timeout)
+    }
+
+    /// Sleep for `duration`.
+    pub fn sleep(&mut self, duration: Duration) -> Result<()> {
+        self.charge(duration)?;
+        std::thread::sleep(duration);
+        Ok(())
+    }
+
+    /// Return the GPIO with the logical name `name`, which the test must
+    /// require.
+    fn gpio(&mut self, name: &str) -> Result<&mut dyn Gpio> {
+        let required = (self.requires.iter())
+            .any(|r| matches!(r, Requirement::Gpio { name: n, .. } if *n == name));
+        ensure!(required, "test used GPIO {name:?} without requiring it");
+        self.dut.gpio(name)
+    }
+
+    /// Configure every GPIO the test requires as an input, which releases all
+    /// buttons.
+    fn release_all(&mut self) -> Result<()> {
+        for requirement in self.requires {
+            if let Requirement::Gpio { name, .. } = requirement {
+                self.release(name)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Read the level of `pin`.
+    pub fn read(&mut self, pin: &str) -> Result<bool> {
+        self.gpio(pin)?.read()
+    }
+
+    /// Read the levels of all `pins`.
+    pub fn read_all<const N: usize>(&mut self, pins: [&str; N]) -> Result<[bool; N]> {
+        let mut levels = [false; N];
+        for (level, pin) in levels.iter_mut().zip(pins) {
+            *level = self.read(pin)?;
+        }
+        Ok(levels)
+    }
+
+    /// Press `button` by driving its GPIO to its active level.
+    pub fn press(&mut self, button: &str) -> Result<()> {
+        info!("  pressing {button}");
+        let board = self.dut.board();
+        let gpio = self.gpio(button)?;
+        let active = (board.pin(button).and_then(|pin| pin.active))
+            .with_context(|| format!("{button} of {board} has no active level"))?;
+        gpio.configure(GpioMode::DigitalOut)?;
+        gpio.drive(active == Level::High)
+    }
+
+    /// Release `button` by configuring its GPIO as an input.
+    ///
+    /// The device's pull resistor then returns the GPIO to its inactive level.
+    /// Thus, the host never drives an active-low GPIO high, as the device may
+    /// use a lower I/O voltage than the host.
+    pub fn release(&mut self, button: &str) -> Result<()> {
+        debug!("  releasing {button}");
+        self.gpio(button)?.configure(GpioMode::DigitalIn)
+    }
+
+    /// Wait up to `timeout` for `pin` to change its level, and return the time
+    /// this took.
+    ///
+    /// Right after the board was flashed or reset, the timeout also includes
+    /// the boot time of the board.
+    pub fn wait_edge(&mut self, pin: &str, timeout: Duration) -> Result<Duration> {
+        self.charge(timeout)?;
+        let timeout = timeout + mem::take(&mut self.boot);
+        let start = Instant::now();
+        let initial = self.read(pin)?;
+        while self.read(pin)? == initial {
+            if start.elapsed() > timeout {
+                bail!("{pin} did not change within {timeout:?}");
+            }
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        Ok(start.elapsed())
+    }
+
+    /// Sample `pins` for `duration`, and return the times (relative to the
+    /// start) at which each pin changed its level.
+    pub fn edges<const N: usize>(
+        &mut self,
+        pins: [&str; N],
+        duration: Duration,
+    ) -> Result<[Vec<Duration>; N]> {
+        self.charge(duration)?;
+        info!(
+            "  recording edges on {} for up to {duration:?}",
+            pins.join(", ")
+        );
+        let mut last = self.read_all(pins)?;
+        let mut edges = [const { Vec::new() }; N];
+        let start = Instant::now();
+        while start.elapsed() < duration {
+            let levels = self.read_all(pins)?;
+            let t = start.elapsed();
+            for i in (0..N).filter(|&i| levels[i] != last[i]) {
+                edges[i].push(t);
+            }
+            last = levels;
+            std::thread::sleep(POLL_INTERVAL);
+        }
+        Ok(edges)
     }
 }
 
@@ -161,6 +316,9 @@ mod tests {
         }
         fn uart(&mut self) -> Option<&mut dyn Uart> {
             Some(self)
+        }
+        fn gpio(&mut self, _: &str) -> Result<&mut dyn Gpio> {
+            bail!("no GPIOs")
         }
     }
 
@@ -201,10 +359,59 @@ mod tests {
     }
 
     #[test]
+    fn costs_add_up() {
+        const STEPS: &[Step] = &[
+            Expect("a"),
+            Expect("b"),
+            Within(Duration::from_secs(7), |_| Ok(())),
+        ];
+        let t = timing();
+        assert_eq!(
+            STEPS.iter().map(|step| step.cost(t)).sum::<Duration>(),
+            2 * t.expect + Duration::from_secs(7)
+        );
+    }
+
+    #[test]
+    fn within_charges_its_budget() {
+        const STEPS: &[Step] = &[Within(Duration::from_secs(4), |ctx| {
+            ctx.expect("a")?;
+            ctx.expect("b").map(drop)
+        })];
+        let expect = timing().expect;
+        let left = Duration::from_secs(4) - expect;
+        assert_eq!(
+            run_on("ab", &[Requirement::Uart], STEPS),
+            failed(&format!(
+                "Within budget too short on qemu_rv64_virt: needs {expect:?} more, {left:?} left"
+            ))
+        );
+    }
+
+    #[test]
+    fn gpios_which_fail_to_open_are_infrastructure_failures() {
+        const BUTTON: &[Requirement] = &[Requirement::Gpio {
+            name: "button0",
+            mode: GpioMode::DigitalOut,
+        }];
+        assert_eq!(
+            run_on("", BUTTON, &[]),
+            TestOutcome::InfraFailed {
+                reason: "no GPIOs".into()
+            }
+        );
+    }
+
+    #[test]
     fn undeclared_resources_fail() {
         assert_eq!(
             run_on("a", &[], &[Expect("a")]),
             failed("test used the console without requiring `Uart`")
+        );
+        const PRESS: &[Step] = &[Within(Duration::from_secs(1), |ctx| ctx.press("button0"))];
+        assert_eq!(
+            run_on("", &[], PRESS),
+            failed("test used GPIO \"button0\" without requiring it")
         );
     }
 }

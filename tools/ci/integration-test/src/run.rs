@@ -2,10 +2,11 @@
 // SPDX-License-Identifier: Apache-2.0 OR MIT
 // Copyright Tock Contributors 2026.
 
+use crate::boards::helpers::gpio_wiring::{self, NamedGpioController};
 use crate::boards::{AttachedDut, Dut, Open};
 use crate::plan::{Plan, PlannedTest, Selection};
 use crate::prebuild::{self, BuildArgs};
-use crate::test_cases::{Requirement, TestOutcome};
+use crate::test_cases::TestOutcome;
 use anyhow::{Context, Result, bail, ensure};
 use fs_err as fs;
 use log::{info, warn};
@@ -32,9 +33,15 @@ pub struct Args {
     #[arg(long, conflicts_with = "artifacts_dir")]
     libtock_c: Option<PathBuf>,
     /// DUT attached to this host, as
-    /// `<board>[,probe=<serial>][,console=<device>]` (may be repeated)
+    /// `<board>[,probe=<serial>][,console=<device>][,gpio=<pin>:controller=<name>[:<setting>]...]...`
+    /// (may be repeated)
     #[arg(long, value_name = "DUT")]
     dut: Vec<AttachedDut>,
+    /// GPIO controller of this host, which `gpio` settings of `--dut`
+    /// reference, as `<name>,driver=<driver>[,config.<key>=<value>]...` (may
+    /// be repeated)
+    #[arg(long, value_name = "CONTROLLER")]
+    gpio_controller: Vec<NamedGpioController>,
     /// Run only part of the plan
     #[command(flatten)]
     selection: Selection,
@@ -78,6 +85,8 @@ impl Args {
             None => Plan::compute(&self.selection)?,
         };
         let (results, logs) = output_paths(&self.out_dir)?;
+        let mut duts = self.dut;
+        gpio_wiring::resolve(&mut duts, &self.gpio_controller)?;
         let artifacts = match (self.artifacts_dir, self.libtock_c) {
             (Some(dir), _) => dir,
             (None, Some(libtock_c)) => {
@@ -107,7 +116,7 @@ impl Args {
         fs::create_dir_all(&logs)?;
 
         print_banner(&plan);
-        let reports = run_tests(&plan, &artifacts, tock, &self.dut, &logs);
+        let reports = run_tests(&plan, &artifacts, tock, &duts, &logs);
         let json = serde_json::to_string_pretty(&reports).unwrap();
         fs::write(&results, json)?;
         println!("{}", summary_table(&reports));
@@ -242,7 +251,7 @@ fn open_dut(
         bail!("no {board} DUT given with --dut");
     };
     if !missing.is_empty() {
-        let missing: Vec<String> = missing.iter().map(Requirement::describe).collect();
+        let missing: Vec<String> = missing.iter().map(|r| r.describe(board)).collect();
         bail!(
             "no {board} DUT given provides all requirements, missing: {}",
             missing.join(", ")
