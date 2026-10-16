@@ -44,8 +44,8 @@ pub struct Args {
     /// be repeated)
     #[arg(long, value_name = "CONTROLLER")]
     gpio_controller: Vec<NamedGpioController>,
-    /// Host spec describing the DUTs attached to this host (replaces `--dut`
-    /// and `--gpio-controller`)
+    /// Host spec describing the DUTs attached to this host and the wiring of
+    /// their GPIOs (replaces `--dut` and `--gpio-controller`)
     #[arg(long, conflicts_with_all = ["dut", "gpio_controller"])]
     host_spec: Option<PathBuf>,
     #[command(flatten)]

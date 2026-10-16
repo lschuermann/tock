@@ -12,6 +12,21 @@ pub const BUTTON0: Requirement = Requirement::Gpio {
     name: "button0",
     mode: GpioMode::DigitalOut,
 };
+/// Requirement of a button with the logical name `button1`.
+pub const BUTTON1: Requirement = Requirement::Gpio {
+    name: "button1",
+    mode: GpioMode::DigitalOut,
+};
+/// Requirement of an LED with the logical name `led0`.
+pub const LED0: Requirement = Requirement::Gpio {
+    name: "led0",
+    mode: GpioMode::DigitalIn,
+};
+/// Requirement of an LED with the logical name `led1`.
+pub const LED1: Requirement = Requirement::Gpio {
+    name: "led1",
+    mode: GpioMode::DigitalIn,
+};
 /// Requirement of the userspace GPIO pin 0, which the host reads.
 pub const GPIO0: Requirement = Requirement::Gpio {
     name: "gpio0",

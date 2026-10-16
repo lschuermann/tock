@@ -5,8 +5,8 @@
 //! Wiring of the pins of DUTs to GPIO controllers of the host.
 //!
 //! The wiring mirrors the `gpio_controllers` of a v2 host spec, and the `gpio`
-//! of its DUTs. On the command line, each controller is given by
-//! `--gpio-controller`, as
+//! of its DUTs, which deserialize into the types of this module. On the command
+//! line, each controller is given by `--gpio-controller`, as
 //!
 //! ```text
 //! <name>,driver=<driver>[,config.<key>=<value>]...
@@ -26,18 +26,20 @@
 use super::linux_gpiochip;
 use crate::boards::{AttachedDut, GpioMode};
 use anyhow::{Context, Result, bail};
+use serde::Deserialize;
 use std::collections::BTreeSet;
 
 /// Driver-specific settings of a GPIO controller or pin.
 pub type GpioConfig = serde_json::Map<String, serde_json::Value>;
 
 /// GPIO controller of the host (e.g., the pin controller of its SoC).
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct GpioControllerSpec {
     /// Driver through which the host accesses the controller (e.g.,
     /// `linux-gpiochip`).
     pub driver: String,
     /// Driver-specific settings which locate the controller.
+    #[serde(default)]
     pub config: GpioConfig,
 }
 
@@ -88,22 +90,28 @@ impl std::str::FromStr for NamedGpioController {
 }
 
 /// Pin of a DUT which is wired to a GPIO controller of the host.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct GpioPinSpec {
     /// Name of the controller.
     pub controller: String,
     /// Driver-specific settings which locate the pin on its controller.
+    #[serde(default)]
     pub config: GpioConfig,
     /// Modes in which the host may use the pin (e.g., `digital_in` or
     /// `digital_out`).
+    #[serde(default)]
     pub modes: Vec<String>,
     /// Whether the wiring inverts the signal, such that the DUT pin is at the
     /// opposite level of the host line.
+    #[serde(default)]
     pub inverted: bool,
     /// How the DUT pin may be driven, which limits how the host line drives it
     /// (push-pull if unset).
+    #[serde(default)]
     pub drive: Option<GpioDrive>,
-    /// Controller of the pin, resolved from `controller` by [`resolve`].
+    /// Controller of the pin, resolved from `controller` by [`resolve`], or
+    /// by [`HostSpec::from_value`](crate::host_spec::HostSpec::from_value).
+    #[serde(skip)]
     pub controller_spec: Option<GpioControllerSpec>,
 }
 
@@ -170,11 +178,15 @@ impl GpioPinSpec {
 }
 
 /// How a DUT pin may be driven.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum GpioDrive {
     PushPull,
     OpenDrain,
     OpenSource,
+    /// Drive which the harness does not support.
+    #[serde(other)]
+    Unsupported,
 }
 
 impl std::str::FromStr for GpioDrive {

@@ -29,10 +29,10 @@ use std::time::{Duration, Instant};
 /// Delay after each byte typed on the console. Consoles may drop input which
 /// arrives faster than they process it.
 const TYPING_DELAY: Duration = Duration::from_millis(10);
-/// Interval at which GPIOs are polled.
-const POLL_INTERVAL: Duration = Duration::from_millis(1);
 /// Time for the device to react to a change of a GPIO input.
 pub const SETTLE: Duration = Duration::from_millis(50);
+/// Interval at which GPIOs are polled.
+const POLL_INTERVAL: Duration = Duration::from_millis(1);
 
 #[derive(Clone, Copy)]
 pub enum Step {
@@ -145,6 +145,7 @@ pub fn run(
         boot: timing.boot,
         budget: None,
         screen,
+        retrying: false,
     };
     // Opening the GPIOs fails if the host's wiring does, which the test is not
     // responsible for:
@@ -170,10 +171,14 @@ pub struct Ctx<'a> {
     /// Boot time which the test has not waited for yet. This time is added to
     /// the timeout of the next wait.
     boot: Duration,
-    /// Budget remaining for the running `Within` step, if any.
+    /// Budget remaining for the running `Within` step or [`Ctx::retry`], if
+    /// any.
     budget: Option<Duration>,
     /// Path to save the board's screen to.
     screen: PathBuf,
+    /// Whether [`Ctx::retry`] is running, which reports an exhausted budget as
+    /// a timeout of the retried action.
+    retrying: bool,
 }
 
 impl Ctx<'_> {
@@ -206,6 +211,7 @@ impl Ctx<'_> {
                 *budget = left;
                 Ok(())
             }
+            None if self.retrying => bail!("did not succeed within its time"),
             None => bail!(
                 "Within budget too short on {}: needs {time:?} more, {budget:?} left",
                 self.dut.board()
@@ -275,6 +281,32 @@ impl Ctx<'_> {
         Ok(())
     }
 
+    /// Call `attempt` until it returns `true`, for up to `time`.
+    ///
+    /// Right after the board was flashed or reset, the time also includes the
+    /// boot time of the board.
+    pub fn retry(
+        &mut self,
+        time: Duration,
+        mut attempt: impl FnMut(&mut Ctx) -> Result<bool>,
+    ) -> Result<()> {
+        self.charge(time)?;
+        let time = time + mem::take(&mut self.boot);
+        let outer = self.budget.replace(time);
+        self.retrying = true;
+        let start = Instant::now();
+        let result = loop {
+            match attempt(self) {
+                Ok(false) if start.elapsed() < time => {}
+                Ok(false) => break Err(anyhow!("did not succeed within {time:?}")),
+                done => break done.map(drop),
+            }
+        };
+        self.retrying = false;
+        self.budget = outer;
+        result
+    }
+
     /// Return the GPIO with the logical name `name`, which the test must
     /// require.
     fn gpio(&mut self, name: &str) -> Result<&mut dyn Gpio> {
@@ -330,6 +362,14 @@ impl Ctx<'_> {
         self.gpio(button)?.configure(GpioMode::DigitalIn)
     }
 
+    /// Press and release `button`, and let the device react to each.
+    pub fn click(&mut self, button: &str) -> Result<()> {
+        self.press(button)?;
+        self.sleep(SETTLE)?;
+        self.release(button)?;
+        self.sleep(SETTLE)
+    }
+
     /// Wait up to `timeout` for `pin` to change its level, and return the time
     /// this took.
     ///
@@ -356,6 +396,17 @@ impl Ctx<'_> {
         pins: [&str; N],
         duration: Duration,
     ) -> Result<[Vec<Duration>; N]> {
+        self.edges_until(pins, duration, |_| false)
+    }
+
+    /// Sample `pins` like [`Ctx::edges`], and stop early once `done` returns
+    /// `true`.
+    pub fn edges_until<const N: usize>(
+        &mut self,
+        pins: [&str; N],
+        duration: Duration,
+        done: impl Fn(&[Vec<Duration>; N]) -> bool,
+    ) -> Result<[Vec<Duration>; N]> {
         self.charge(duration)?;
         info!(
             "  recording edges on {} for up to {duration:?}",
@@ -364,7 +415,7 @@ impl Ctx<'_> {
         let mut last = self.read_all(pins)?;
         let mut edges = [const { Vec::new() }; N];
         let start = Instant::now();
-        while start.elapsed() < duration {
+        while start.elapsed() < duration && !done(&edges) {
             let levels = self.read_all(pins)?;
             let t = start.elapsed();
             for i in (0..N).filter(|&i| levels[i] != last[i]) {
@@ -534,6 +585,24 @@ mod tests {
             panic!("passed without a hash for the board");
         };
         assert!(reason.ends_with(&format!("has SHA-256 {HASH}")), "{reason}");
+    }
+
+    #[test]
+    fn retry_stops_at_its_time() {
+        // Wait for "a" first, such that the retry does not include the boot
+        // time:
+        const STEPS: &[Step] = &[
+            Expect("a"),
+            Within(Duration::from_secs(1), |ctx| {
+                ctx.retry(Duration::from_millis(30), |ctx| {
+                    ctx.sleep(SETTLE).map(|()| false)
+                })
+            }),
+        ];
+        assert_eq!(
+            run_on("a", &[Requirement::Uart], STEPS),
+            failed("did not succeed within its time")
+        );
     }
 
     #[test]

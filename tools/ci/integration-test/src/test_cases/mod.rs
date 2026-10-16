@@ -17,7 +17,10 @@ use crate::boards::{BOARDS, Board, Feature, GpioMode};
 #[linkme::distributed_slice]
 pub static TESTS: [TestCase];
 
+mod blink;
+mod blink_c_hello_buttons;
 mod button_print;
+mod buttons;
 mod c_hello_and_printf_long;
 mod console;
 mod console_timeout;
@@ -32,14 +35,17 @@ mod lua_hello;
 mod malloc_test01;
 mod malloc_test02;
 mod mpu_walk_region;
+mod multi_alarm_test;
 mod process_console_help;
 mod process_console_list;
 mod process_console_restart;
 mod process_console_stop_start;
+mod scheduler_whileone_blink;
 mod sensors;
 mod stack_size_test01;
 mod stack_size_test02;
 mod tock_logo;
+mod tutorial_ipc_rng_led;
 mod unexpected_rx;
 
 /// Resource a test requires a board to provide.
@@ -184,6 +190,8 @@ mod tests {
         assert_eq!(boards("button_print"), ["nrf52840dk", "qemu_rv64_virt"]);
         // This test requires `gpio0`, which only this board maps:
         assert_eq!(boards("gpio_original"), ["nrf52840dk"]);
+        // This test requires `led0` and `led1`, which only these boards map:
+        assert_eq!(boards("scheduler_whileone_blink"), ["nrf52840dk"]);
         assert_eq!(boards("hello_world").len(), BOARDS.len());
     }
 

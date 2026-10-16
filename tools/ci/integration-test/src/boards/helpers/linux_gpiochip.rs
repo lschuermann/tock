@@ -53,6 +53,9 @@ impl LinuxGpiochipLine {
             (true, _) | (false, None | Some(GpioDrive::PushPull)) => Drive::PushPull,
             (false, Some(GpioDrive::OpenDrain)) => Drive::OpenDrain,
             (false, Some(GpioDrive::OpenSource)) => Drive::OpenSource,
+            (false, Some(GpioDrive::Unsupported)) => {
+                bail!("{DRIVER} pin has an unsupported drive");
+            }
         };
         Ok(LinuxGpiochipLine {
             chip_label,
