@@ -16,13 +16,17 @@ not a tutorial or a pitch.
   does not implement the GitHub check/PR integration or the `ci-bridge`
   service described in `Treadmill_CI.md`; those are the responsibility of
   external tooling that consumes the harness's output.
-- A fourth, `treadmill`, runs a prebuilt plan, or a subset of it, on a
-  Treadmill job, emulating what the `ci-bridge` does for a single job: it
-  drives the user's `tml` CLI to create a job whose host can run the
-  selected tests, upload the plan and its prebuilt artifacts, run `run` in
-  it, and download `results.json`. It never plans or builds, and talks to
-  Treadmill only through `tml`. (Later, it may split a plan into the set
-  of jobs that covers it.)
+- A fourth, `treadmill`, runs a prebuilt plan, or a subset of it, on
+  Treadmill jobs, emulating what the `ci-bridge` does: it splits the
+  selected tests into one group per board (or, with `--jobs-per-board N`,
+  up to `N` groups per board, each a contiguous share of its tests), and for
+  each, in parallel, drives the user's `tml` CLI to create a job whose host
+  can run the group's tests, upload the group's part of the plan and the
+  prebuilt artifacts, run `run` in it, and download its `results.json`,
+  which it merges into one (in plan order). A board's unsupported tests are
+  reported by its first group. It never plans or builds, and talks to
+  Treadmill only through `tml`. `--job` runs on a given job instead, and so
+  only takes tests of one board.
 - MVP board set: `qemu_rv64_virt` (virtual), the nRF52840DK and the
   NUCLEO-F429ZI (physical, attached via USB/SWD to the host running the
   harness).
@@ -34,7 +38,7 @@ not a tutorial or a pitch.
 
 | Phase      | Input                                   | Output                                   |
 |------------|------------------------------------------|-------------------------------------------|
-| `plan`     | the compiled-in test registry (`tests.rs`) | `plan.json` (a `Plan`)                   |
+| `plan`     | the compiled-in test registry (`tests/`) | `plan.json` (a `Plan`)                   |
 | `prebuild` | a `Plan`, a libtock-c checkout             | built kernels/apps, `manifest.json`, optional archive |
 | `run`      | a `Plan`, a `Manifest`, optionally a host-spec | `results.json` + human-readable stdout log |
 
@@ -56,9 +60,11 @@ not a tutorial or a pitch.
   requirement signature, so a job can be placed on any host whose
   capabilities match) is done by tooling outside the harness, not by
   `plan`.
-- On a given host, `run` attempts every `PlannedTest` it can satisfy
-  (matching board kind and, for physical boards, matching against the
-  local host-spec) and reports a per-test outcome. External tooling
+- On a given host, `run` attempts every `PlannedTest` it can satisfy: it
+  binds each to a DUT of its board whose wiring (host spec) satisfies all
+  of the test's requirements, and reports the test as skipped
+  (`NotApplicable`, with why) if there is none. It reports a per-test
+  outcome. External tooling
   determines whether a Treadmill job's assigned test set is fully covered
   and cancels redundant jobs accordingly. The harness itself has no
   concept of "this job is done."
@@ -94,16 +100,17 @@ struct Plan {
 }
 ```
 
-- A `(test, board)` pair listed in the test's `unsupported` (a board of its
-  `boards` that has what it `requires`, but on which it cannot pass, e.g.
+- A `(test, board)` pair listed in the test's `unsupported` (a board that
+  provides what it `requires`, but on which it cannot pass, e.g.
   for a feature the board's kernel lacks or a known bug; the reason is free
   text) is not planned: `plan` records it in `Plan.unsupported` instead,
   which selection filters like `tests`. A selector matching only unsupported
   tests fails with their reasons. `run` reports each as `NotApplicable`.
 - `Plan` does **not** serialize `Requirement`s. They live only in the
   compiled `TestCase` registry, matched at `run` time by `PlannedTest.id`.
-- A test naming multiple candidate boards (`TestCase.boards`) expands into
-  one independent `PlannedTest` per board during `plan::compute()`. Each
+- A test expands into one independent `PlannedTest` per board that
+  provides everything it requires (`TestCase::boards`, see §4) during
+  `plan::compute()`. Each
   such entry gets its own `kernel` label (kernels are never shared across
   board kinds).
 - Each artifact is one build result, described by its `type` and that
@@ -144,47 +151,88 @@ struct Plan {
 ```rust
 struct TestCase {
     id: &'static str,
-    boards: &'static [BoardKind],
     requires: &'static [Requirement],
     apps: &'static [&'static str],
     unsupported: &'static [(BoardKind, &'static str)],
-    body: TestBody,
+    body: &'static dyn Body,
 }
 
-enum TestBody {
-    UartSequence { needles: &'static [&'static str], timeout: Duration },
-    Run { run: fn(&mut TestCtx) -> Result<(), String>, time_limit: Duration },
+trait Body: sealed::Run + Sync {   // run by `TestCtx::run` only
+    fn time_limit(&self) -> Duration;
 }
 
 enum Requirement {
     Uart,
     Gpio { name: &'static str, mode: GpioMode },
+    Feature(Feature),   // e.g. `UsbConsole`, `ArmV7mHardFault`
 }
 ```
 
+- A test has no list of boards: it is planned on every board that
+  provides what it requires (`BoardKind::provides`). A board provides
+  `Uart`, the GPIOs its backend maps (`BoardInfo.pins`), and the `Feature`s
+  its backend declares (`BoardInfo.features`), as its backend and kernel
+  support them. Whether a testbed can run a planned test is a separate
+  question, of how its host wires a DUT (§5).
+
 - GPIO tests observe DUT outputs by sampling inputs and comparing edge
   times, not levels, so they do not depend on active-high/low wiring.
-  Active-low buttons are pressed by driving the line low and released by
-  switching it back to an input, leaving the DUT's pull-up to raise it:
-  the host never drives a line high into a DUT that may use a lower I/O
+  Buttons are pressed by driving the line to its active level (the host
+  spec's `active`, low if absent) and released by switching it back to an
+  input, leaving the DUT's pull resistor to return it: the host never
+  drives an active-low line high into a DUT that may use a lower I/O
   voltage.
-- `TestCase`s live in a `const TESTS: &[TestCase]` registry
-  (`tests.rs`), analogous in style to the existing
-  `qemu-virt-ci-runner`'s `const TESTS: &[TestCase]`.
-- `TestBody::UartSequence` is the "generator" form for the simple case
-  (wait for literal substrings on the console, in order, each within
-  `timeout`). `Uart::wait_for` consumes console output up to and including
-  the match and returns it, so successive waits never re-match old output.
-  `TestBody::Run` takes a plain `fn` pointer; a non-capturing closure
-  coerces to `fn` and satisfies this, so tests may be written as closures
-  in practice.
-- Every body has a time limit (`TestBody::time_limit`), the longest it may
-  take with all of its waits timing out: a `UartSequence`'s is its
-  `timeout` per needle; a `Run` declares its `time_limit`, derived from the
-  waits in its body (`timeouts(n, extra_ms)`: `n` `TIMEOUT`s plus other
-  waits). `run` fails a test whose body passes but takes longer than its
-  limit, as `treadmill` leases jobs by the limits.
-- `TestCtx` wraps `&mut dyn Board` plus the test's `requires` slice.
+- `TestCase`s live in a `TESTS: [TestCase]` registry assembled at link time
+  (`linkme::distributed_slice`): each test module (`tests/mod.rs` declares
+  one per test, as plain `mod` items so that `rustfmt` formats them) adds
+  its `static TEST` with `#[distributed_slice(TESTS)]`. The registry has no
+  order, so `plan` takes its tests in order of id. Its elements are
+  link-time data, so a `TestCase` is fully built at compile time; a body may
+  still use lazily initialized data (`std::sync::LazyLock`) as it runs.
+- Bodies are built with three `const fn` constructors (`tests/body.rs`).
+  `wait_for(needle, timeout)` is the declarative step for the simple case
+  (wait for a literal substring on the console). `steps(&[...])` runs a list
+  of bodies in order, stopping at the first failure, so sequences nest.
+  `within(limit, |ctx| { ... })` makes a closure a body, or a step of one,
+  written inline in the test's `static`, next to its limit; a check shared by
+  tests is a `const` body of its own, named `CHECK_...`, in the module of
+  the test it is the body of (e.g. `blink::CHECK_BLINK_APP_LED_PATTERNS`).
+  Other tests use it as a step, or run it from a closure with
+  `ctx.run(CHECK_BLINK_APP_LED_PATTERNS)`. Checks no single test owns are
+  `check_...` functions in `tests/util.rs`. Test modules import what they use
+  by name, not with `util::*`.
+  `Uart::wait_for` consumes console output up to and including the match
+  and returns it, so successive waits never re-match old output.
+- Every body has a time limit (`Body::time_limit`), the longest it may take
+  with all of its waits timing out. It is computed where possible: a
+  `wait_for`'s is its `timeout`, and a `steps`'s is the sum of its steps'.
+  Only `within` declares one, as a plain duration (`secs(14)`), covering the
+  waits in its closure. `treadmill` leases jobs by the limits.
+- Every body is held to its own limit as it runs. `TestCtx` carries a
+  deadline; running a body (`TestCtx::run`, and `steps` for each step)
+  re-borrows the board into a new `TestCtx` whose deadline is the body's
+  limit from its start, after checking that the enclosing deadline leaves
+  that much time. The closure of `TestCtx::within(limit, f)` can only use
+  that inner context, as the outer one stays borrowed. Bodies are only run
+  this way: `run` is on a sealed supertrait (`body::sealed::Run`) and takes
+  a token only `body.rs` can make, so tests can neither call it nor
+  implement `Body`.
+- A body cannot be preempted (it borrows the board), so the deadline ends
+  its waits instead, failing it with "exceeded its time limit": the
+  console's waits (`TestCtx` is the `Uart` that `uart()` returns) are cut
+  short, and sleeps (`TestCtx::sleep`, which the GPIO polling loops also
+  use) stop at it. Code that waits otherwise, like `TestCtx::restart`, may
+  overrun it; a body fails when it returns after its deadline.
+- `Body` is a trait, not a struct holding a `&'static dyn Fn`, because
+  `TESTS` is built at compile time: a `const fn` such as `steps` cannot hand
+  out a `'static` reference to a closure it creates, so each constructor
+  returns its body by value, and `&'static dyn Body` erases its type. Only
+  temporaries in the `static` or `const` initializer itself are extended to
+  `'static`;
+  the bodies are `Copy`, so that nested ones, which are not, have no
+  destructor to run.
+- `TestCtx` wraps `&mut dyn Board`, the test's `requires` slice and its
+  deadline.
   `TestCtx::uart()` and `TestCtx::gpio(name)` each assert, at call time,
   that the resource they expose was declared in `requires`. Calling an
   undeclared resource accessor panics.
@@ -201,9 +249,13 @@ enum Requirement {
   1. **Self-consistency** (test vs. its own declaration): enforced by the
      `TestCtx` runtime assertion described above.
   2. **Requirement vs. host/DUT capability** (test vs. a specific host):
-     a data-matching problem against the host-spec, used to decide whether
-     a `PlannedTest` is runnable on a given host/DUT. **Not implemented in
-     the current sketch** — see §8.
+     whether a DUT, as its host spec says it is wired, satisfies each
+     requirement (`host::fit::satisfied_by`, and `host::fit::cel` for
+     Treadmill host predicates). `Uart` needs the DUT's `console`, or, for
+     a board whose console is its own USB device (`Feature::UsbConsole`),
+     its USB (`connectivity` has `usb`); `Gpio` needs the pin wired for the
+     mode on a `linux-gpiochip` controller. `run` binds each test to a DUT
+     that satisfies all, and `treadmill` skips tests no host's DUT does.
 
 ## 5. Host Spec
 
@@ -384,7 +436,7 @@ composition design generalizes to more without changes to `Board`,
   `direction`, reads/writes `value`, and rejects modes not listed in the
   entry's `modes`. On drop, the line is returned to input and unexported,
   so no test leaves a line driven. Not specific to the nRF52840DK.
-- `SerialUart` (`boards/serial_uart.rs`): generic UART-over-serial-port
+- `SerialUart` (`host/serial.rs`): generic UART-over-serial-port
   driver using the `serialport` crate, opened against a device path and
   baud rate. Not specific to the nRF52840DK.
 
@@ -448,11 +500,18 @@ tock-harness treadmill
   derives the job's host predicate from the tests' `requires`: for each
   test, `host.duts.exists(d, d.board == "<board>" && ...)`, joined with
   `&&` (deduplicated), so the host has, for every test, some DUT that can
-  run it. `Requirement::cel` renders a requirement as a condition on `d`:
-  `Uart` as `has(d.console)`, `Gpio` as the pin (via the backend's
-  `PIN_MAP`, `BoardKind::pin`) being present in `d.gpio`, supporting the
-  mode, and on a `linux-gpiochip` controller (what `boards::open_gpio`
-  drives). A GPIO the backend doesn't map renders as `false`.
+  run it. `host::fit::cel` renders a requirement as a condition on `d`:
+  `Uart` as `has(d.console)` (or, for a USB console, `usb` in
+  `d.connectivity`), `Gpio` as the pin (via the backend's `pins`,
+  `BoardKind::pin`) being present in `d.gpio`, supporting the mode, and on
+  a `linux-gpiochip` controller (what `host::open_gpio` drives). A GPIO the
+  backend doesn't map renders as `false`.
+- Before creating jobs, `treadmill` checks each selected test against the
+  specs of the live hosts not in maintenance (`tml host list`, `tml host
+  show`): tests no host has a fitting DUT for, and tests of virtual boards,
+  are skipped, logged and reported as `NotApplicable` with why, like `run`
+  reports tests its host cannot run. With `--job`, the remote `run` does
+  that itself.
 - `treadmill` reuses jobs: rather than booting a job per run, it claims an
   idle job of an earlier run whose host can run the selected tests, and
   creates one only if there is none (or with `--new-job`). Jobs it creates
@@ -481,7 +540,7 @@ tock-harness treadmill
   - A candidate's host must have, for each test, a DUT of the board that
     satisfies all of its requirements: the host predicate of a new job,
     checked against the host's spec (`tml host show`) with
-    `Requirement::satisfied_by`, which mirrors `Requirement::cel`.
+    `host::fit::satisfied_by`, which mirrors `host::fit::cel`.
   - Claiming is a conditional update (`tml job update --if-revision`) of
     the claim, the lease (`--lease-until now+<lease>`) and the label: of
     two runs claiming the same job, one wins and the other moves on to the
@@ -524,14 +583,19 @@ tock-harness treadmill
 ```jsonc
 [
   { "id": "hello_world@qemu_rv64_virt", "outcome": { "status": "Passed" } },
-  { "id": "hello_world@nrf52840dk", "outcome": { "status": "NotApplicable", "reason": "no matching DUT on this host" } }
+  { "id": "hello_world@nrf52840dk", "outcome": { "status": "NotApplicable", "reason": "no nrf52840dk DUT on this host" } }
 ]
 ```
 
   `outcome.status` is one of `Passed`, `Failed` (with `reason`),
-  `NotApplicable` (with `reason`).
-- All output is logged (`log` + `env_logger`) to stderr: info messages
-  plain, others behind their level (`warning: ...`). `-v` enables debug,
+  `NotApplicable` (with `reason`), shown as `skipped`: the test did not run,
+  as no DUT that can run it was available, or it is unsupported on its
+  board.
+- All output is logged (`log` + `env_logger`, `src/logging.rs`) to stderr,
+  each line behind a tag for its level (`[INFO]`, `[WARN]`, `[ ERR]`,
+  `[ DBG]`, `[TRCE]`), colored on a terminal unless `NO_COLOR` is set; the
+  lines of a multi-line message after the first are indented to align with
+  it. `-v` enables debug,
   `-vv` trace; `RUST_LOG` also works. `run` logs each test (`=== id ===`,
   flashing, `PASSED` / `FAILED: <reason>` / `SKIPPED: <reason>`) and its
   steps: every UART `write`/`wait_for` (provided methods of `Uart`, over the
@@ -542,12 +606,27 @@ tock-harness treadmill
   last lines of its output instead.
 - `treadmill` describes the host it needs in words (per distinct
   requirement set, e.g. `console, button0 at P0.11 (digital_out)`) and logs
-  the CEL predicate only at debug. It forwards everything `tml` prints, and
-  the remote `run`'s output as `job | ...` lines; with `-v`, the remote
-  `run` is verbose too. On the job, the remote output is also `tee`d to the
-  serial console Treadmill records (the last non-VT entry of
-  `/sys/class/tty/console/active`, e.g. `ttyS0`, `ttyAMA10`), if the job's
-  user can write it.
+  the CEL predicate only at debug. It logs each `tml` command it runs, and
+  everything `tml` prints, at debug; a failing command's error carries its
+  `error: ...` line instead. While a new job starts, which can take
+  minutes, it reports its progress from `tml -o jsonl job create`'s events
+  (enqueued, compatible hosts, assigned host, initializing stages, ready),
+  and says that it still waits after each minute without news. Events are
+  parsed leniently: unknown types and fields are ignored, fields it can do
+  without may be missing, and lines that still fail to parse are skipped (at
+  debug). The remote `run`'s output is logged as `job | ...` lines, at the
+  level the remote harness logged each at (untagged lines, e.g. its results
+  table, at info); with `-v`, the remote `run` is verbose too. On the job,
+  the remote output is also `tee`d to the serial console Treadmill records
+  (the last non-VT entry of `/sys/class/tty/console/active`, e.g. `ttyS0`,
+  `ttyAMA10`), if the job's user can write it.
+- With several jobs at once, their output is interleaved, each line labeled
+  with its job after the level tag (`[INFO] nrf52840dk#2 | job | ...`,
+  labels padded to one width, and colored on a terminal): the board's name,
+  cut in the middle to 12 characters if longer (`nucle~f429zi`), and `#<n>`
+  if the board's tests are shared among several jobs. The label is
+  thread-local: each group runs on a thread of its own. `treadmill` lists
+  the labels and their tests first, and ends with a summary per job.
 - `run` starts with an empty line, so that it starts on a line of its own
   on a console left mid-line, and a banner: the harness version, the time
   (UTC), the Treadmill job (from `/run/tml/job-id`) and how `treadmill`
@@ -594,26 +673,16 @@ tock-harness treadmill
 - File layout:
 
 ```
-tools/harness/
-  Cargo.toml
-  DESIGN.md
-  src/
-    main.rs        # CLI dispatch (plan/prebuild/run)
-    board.rs        # Board/Uart/Gpio traits, BoardKind, GpioMode
-    requirement.rs  # Requirement enum
-    testcase.rs     # TestCase, TestBody, TestCtx
-    tests.rs        # const TESTS registry
-    plan.rs         # Plan, PlannedTest, BuildSpec, Label, label_of, compute
-    build.rs        # prebuild(), Manifest, per-board build glue
-    hostspec.rs      # HostSpec, DutSpec, DebugSpec, ProbeSpec, ConsoleSpec, GpioPinSpec
-    run.rs          # run(), TestOutcome, TestReport, make_board
-    boards/
-      mod.rs        # open_gpio: host-spec GPIO entry -> driver
-      qemu_virt.rs
-      nrf52840dk.rs
-      nucleo_f429zi.rs
-      sysfs_gpio.rs
-      serial_uart.rs
+tools/harness/src/
+  main.rs       # CLI and dispatch
+  logging.rs
+  plan.rs       # Plan, BuildSpec, labels, Selection
+  prebuild.rs   # kernel/app/harness builds, Manifest
+  run.rs        # running a plan on this host, reports, banner
+  host/         # host-side drivers: host spec, serial, gpiochip, tool runner
+  boards/       # Board/Uart/Gpio traits, BoardKind, one backend (and BoardInfo) per board
+  tests/        # TestCase/TestCtx/Requirement, `tests!` registry, util, one file per test
+  treadmill/    # the `treadmill` subcommand (jobs, tml, host matching), and `run`'s in-job reporting
 ```
 
 ## 10. Explicitly Deferred / Not Implemented
@@ -630,8 +699,8 @@ from this document:
   (e.g. from the case above, or from any `unwrap`/`expect` inside a test
   or backend) aborts the entire `run` invocation rather than being
   recorded as a single `Failed` test.
-- `build.rs`'s target-triple/platform-name table for kernels is hardcoded
-  per `BoardKind` rather than derived from each board's own Makefile.
+- Each board's kernel binary path (`BoardInfo::kernel`) is hardcoded
+  per board rather than derived from each board's own Makefile.
 - The `QemuVirt` backend's `tockloader --flash-file` invocation has not
   been verified against the installed `tockloader` version.
 - Host-level requirements not tied to a specific DUT (e.g. a sniffer
