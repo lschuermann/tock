@@ -669,6 +669,26 @@ endef
 ci-job-qemu-virt:
 	$(call ci_job_qemu_virt)
 
+# The harness is built in release mode, as it drives the Verilated SoC cycle
+# by cycle. `LITEX_SIM_VERILOG` must name the directory which
+# tools/ci/integration-test/scripts/litex-sim-verilog.sh generates.
+define ci_job_litex_sim
+	$(call banner,CI-Job: LiteX simulation (tock-integration-test-harness))
+	NOWARNINGS=true cargo run --release --manifest-path tools/ci/integration-test/Cargo.toml -- run \
+		--tock . \
+		--test hello_world@litex_sim \
+		--test c_hello_and_printf_long@litex_sim \
+		--test ipc_rot13@litex_sim \
+		--test mpu_walk_region_flash@litex_sim \
+		--test mpu_walk_region_memory@litex_sim \
+		--out-dir litex-sim-out \
+		$(LITEX_SIM_ARGS)
+endef
+
+.PHONY: ci-job-litex-sim
+ci-job-litex-sim:
+	$(call ci_job_litex_sim)
+
 
 ### ci-runner-docs jobs:
 .PHONY: ci-job-rustdoc
