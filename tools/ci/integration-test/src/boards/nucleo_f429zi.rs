@@ -34,6 +34,7 @@ pub static BOARD: Board = Board {
         restart: Duration::from_secs(5),
         boot: Duration::from_secs(5),
         expect: Duration::from_secs(3),
+        slowdown: 1,
     },
     open: Open::Physical(|dut| Box::new(NucleoF429zi::new(dut))),
 };

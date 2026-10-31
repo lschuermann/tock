@@ -63,6 +63,7 @@ pub static PICO: Board = Board {
         restart: Duration::from_secs(15),
         boot: Duration::from_secs(5),
         expect: Duration::from_secs(3),
+        slowdown: 1,
     },
     open: Open::Physical(|dut| Box::new(Rp2xxx::new(&PICO, Chip::Rp2040, Console::UsbCdc, dut))),
 };
@@ -84,6 +85,7 @@ pub static PICO_2: Board = Board {
         restart: Duration::from_secs(15),
         boot: Duration::from_secs(5),
         expect: Duration::from_secs(3),
+        slowdown: 1,
     },
     open: Open::Physical(|dut| Box::new(Rp2xxx::new(&PICO_2, Chip::Rp2350, Console::Uart, dut))),
 };

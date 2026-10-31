@@ -37,6 +37,7 @@ pub static NRF52840DK: Board = Board {
         restart: Duration::from_secs(5),
         boot: Duration::from_secs(5),
         expect: Duration::from_secs(3),
+        slowdown: 1,
     },
     open: Open::Physical(|dut| Box::new(Nrf52Board::new(&NRF52840DK, dut))),
 };
@@ -55,6 +56,7 @@ pub static NRF52DK: Board = Board {
         restart: Duration::from_secs(5),
         boot: Duration::from_secs(5),
         expect: Duration::from_secs(3),
+        slowdown: 1,
     },
     open: Open::Physical(|dut| Box::new(Nrf52Board::new(&NRF52DK, dut))),
 };

@@ -72,7 +72,7 @@ impl Step {
             Step::Send(text) => typing_time(text),
             Step::Check(_) | Step::Discard | Step::Screen(_) => Duration::ZERO,
             Step::Reset => timing.restart + timing.boot,
-            Step::Sleep(duration) | Step::Within(duration, _) => duration,
+            Step::Sleep(duration) | Step::Within(duration, _) => duration * timing.slowdown,
             Step::Steps(steps) => steps.iter().map(|step| step.cost(timing)).sum(),
             Step::Repeat(n, step) => step.cost(timing) * n,
         }
@@ -215,7 +215,7 @@ impl Ctx<'_> {
             Step::Steps(steps) => steps.iter().try_for_each(|step| self.step(step)),
             Step::Repeat(n, step) => (0..n).try_for_each(|_| self.step(step)),
             Step::Within(budget, run) => {
-                self.budget = Some(budget);
+                self.budget = Some(budget * self.timing.slowdown);
                 let result = run(self);
                 self.budget = None;
                 result
@@ -316,14 +316,16 @@ impl Ctx<'_> {
         self.uart()?.write_slowly(text.as_bytes(), TYPING_DELAY)
     }
 
-    /// Sleep for `duration`.
+    /// Sleep for `duration` of time on the board (see [`Timing::slowdown`]).
     pub fn sleep(&mut self, duration: Duration) -> Result<()> {
+        let duration = duration * self.timing.slowdown;
         self.charge(duration)?;
         std::thread::sleep(duration);
         Ok(())
     }
 
-    /// Call `attempt` until it returns `true`, for up to `time`.
+    /// Call `attempt` until it returns `true`, for up to `time` of time on the
+    /// board (see [`Timing::slowdown`]).
     ///
     /// Right after the board was flashed or reset, the time also includes the
     /// boot time of the board.
@@ -332,6 +334,7 @@ impl Ctx<'_> {
         time: Duration,
         mut attempt: impl FnMut(&mut Ctx) -> Result<bool>,
     ) -> Result<()> {
+        let time = time * self.timing.slowdown;
         self.charge(time)?;
         let time = time + mem::take(&mut self.boot);
         let outer = self.budget.replace(time);

@@ -199,6 +199,15 @@ pub struct Timing {
     pub boot: Duration,
     /// Maximum time a test waits for expected console output.
     pub expect: Duration,
+    /// Factor by which the board runs tests slower than the physical boards
+    /// they are written for.
+    ///
+    /// The durations of [`Step::Sleep`](crate::test_cases::Step::Sleep) and
+    /// [`Step::Within`](crate::test_cases::Step::Within), and the times passed
+    /// to [`Ctx::retry`](crate::test_cases::Ctx::retry), are multiplied by this
+    /// factor. Physical boards have a slowdown of 1. Simulated boards, which
+    /// run fewer cycles per second or have slower CPUs, have a higher one.
+    pub slowdown: u32,
 }
 
 /// Feature of a board, beyond its console and GPIOs, which tests may require.

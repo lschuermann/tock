@@ -31,6 +31,7 @@ const TIMING: Timing = Timing {
     restart: Duration::from_secs(5),
     boot: Duration::from_secs(10),
     expect: Duration::from_secs(3),
+    slowdown: 1,
 };
 
 #[linkme::distributed_slice(BOARDS)]
