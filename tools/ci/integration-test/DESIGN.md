@@ -154,11 +154,19 @@ struct TestCase {
     requires: &'static [Requirement],
     apps: &'static [&'static str],
     unsupported: &'static [(BoardKind, &'static str)],
-    body: &'static dyn Body,
+    body: Step,
 }
 
-trait Body: sealed::Run + Sync {   // run by `TestCtx::run` only
-    fn time_limit(&self) -> Duration;
+enum Step {
+    Expect(&'static str),   // cost: Timing::expect
+    Send(&'static str),     // cost: 10 ms per byte
+    Check(fn(&str, BoardKind) -> Result<(), String>),
+    Discard,
+    Reset,                  // cost: Timing::restart + Timing::boot
+    Sleep(Duration),
+    Steps(&'static [Step]),
+    Repeat(u32, &'static Step),
+    Within(Duration, fn(&mut Ctx) -> Result<(), String>),
 }
 
 enum Requirement {
@@ -170,84 +178,70 @@ enum Requirement {
 
 - A test has no list of boards: it is planned on every board that
   provides what it requires (`BoardKind::provides`). A board provides
-  `Uart`, the GPIOs its backend maps (`BoardInfo.pins`), and the `Feature`s
-  its backend declares (`BoardInfo.features`), as its backend and kernel
+  `Uart`, the GPIOs its backend maps (`Board.pins`), and the `Feature`s
+  its backend declares (`Board.features`), as its backend and kernel
   support them. Whether a testbed can run a planned test is a separate
   question, of how its host wires a DUT (§5).
-
-- GPIO tests observe DUT outputs by sampling inputs and comparing edge
-  times, not levels, so they do not depend on active-high/low wiring.
-  Buttons are pressed by driving the line to its active level (the host
-  spec's `active`, low if absent) and released by switching it back to an
-  input, leaving the DUT's pull resistor to return it: the host never
-  drives an active-low line high into a DUT that may use a lower I/O
-  voltage.
 - `TestCase`s live in a `TESTS: [TestCase]` registry assembled at link time
   (`linkme::distributed_slice`): each test module (`tests/mod.rs` declares
   one per test, as plain `mod` items so that `rustfmt` formats them) adds
   its `static TEST` with `#[distributed_slice(TESTS)]`. The registry has no
-  order, so `plan` takes its tests in order of id. Its elements are
-  link-time data, so a `TestCase` is fully built at compile time; a body may
-  still use lazily initialized data (`std::sync::LazyLock`) as it runs.
-- Bodies are built with three `const fn` constructors (`tests/body.rs`).
-  `wait_for(needle, timeout)` is the declarative step for the simple case
-  (wait for a literal substring on the console). `steps(&[...])` runs a list
-  of bodies in order, stopping at the first failure, so sequences nest.
-  `within(limit, |ctx| { ... })` makes a closure a body, or a step of one,
-  written inline in the test's `static`, next to its limit; a check shared by
-  tests is a `const` body of its own, named `CHECK_...`, in the module of
-  the test it is the body of (e.g. `blink::CHECK_BLINK_APP_LED_PATTERNS`).
-  Other tests use it as a step, or run it from a closure with
-  `ctx.run(CHECK_BLINK_APP_LED_PATTERNS)`. Checks no single test owns are
-  `check_...` functions in `tests/util.rs`. Test modules import what they use
-  by name, not with `util::*`.
-  `Uart::wait_for` consumes console output up to and including the match
-  and returns it, so successive waits never re-match old output.
-- Every body has a time limit (`Body::time_limit`), the longest it may take
-  with all of its waits timing out. It is computed where possible: a
-  `wait_for`'s is its `timeout`, and a `steps`'s is the sum of its steps'.
-  Only `within` declares one, as a plain duration (`secs(14)`), covering the
-  waits in its closure. `treadmill` leases jobs by the limits.
-- Every body is held to its own limit as it runs. `TestCtx` carries a
-  deadline; running a body (`TestCtx::run`, and `steps` for each step)
-  re-borrows the board into a new `TestCtx` whose deadline is the body's
-  limit from its start, after checking that the enclosing deadline leaves
-  that much time. The closure of `TestCtx::within(limit, f)` can only use
-  that inner context, as the outer one stays borrowed. Bodies are only run
-  this way: `run` is on a sealed supertrait (`body::sealed::Run`) and takes
-  a token only `body.rs` can make, so tests can neither call it nor
-  implement `Body`.
-- A body cannot be preempted (it borrows the board), so the deadline ends
-  its waits instead, failing it with "exceeded its time limit": the
-  console's waits (`TestCtx` is the `Uart` that `uart()` returns) are cut
-  short, and sleeps (`TestCtx::sleep`, which the GPIO polling loops also
-  use) stop at it. Code that waits otherwise, like `TestCtx::restart`, may
-  overrun it; a body fails when it returns after its deadline.
-- `Body` is a trait, not a struct holding a `&'static dyn Fn`, because
-  `TESTS` is built at compile time: a `const fn` such as `steps` cannot hand
-  out a `'static` reference to a closure it creates, so each constructor
-  returns its body by value, and `&'static dyn Body` erases its type. Only
-  temporaries in the `static` or `const` initializer itself are extended to
-  `'static`;
-  the bodies are `Copy`, so that nested ones, which are not, have no
-  destructor to run.
-- `TestCtx` wraps `&mut dyn Board`, the test's `requires` slice and its
-  deadline.
-  `TestCtx::uart()` and `TestCtx::gpio(name)` each assert, at call time,
-  that the resource they expose was declared in `requires`. Calling an
-  undeclared resource accessor panics.
-  - This is a **runtime** check, not a compile-time/type-level one. A
-    macro/typestate-based static enforcement approach was considered and
-    rejected in favor of this in the interest of keeping test code free of
-    macros and easy to read.
-  - The intended mitigation for catching this class of bug before hardware
-    is involved: a CI job that executes every `TestCase.body` against a
-    no-op mock `Board` implementation, so an undeclared-resource panic
-    surfaces on ordinary CI hardware, with no board or QEMU required.
+  order, so `plan` takes its tests in order of id.
+- A test's `body` is a single `Step` (`tests/body.rs`), plain `const` data:
+  non-capturing closures coerce to the `fn` pointers of `Check` and
+  `Within`. A step shared by tests is a `const` of its own, named
+  `CHECK_...`, in the module of the test it is the body of (e.g.
+  `blink::CHECK_BLINK_APP_LED_PATTERNS`); helpers no single test owns are
+  in `tests/util.rs`. Test modules import what they use by name.
+- **Worst case time.** Each board declares `Timing { flash, restart, boot,
+  expect }` (`Board.timing`): the longest flashing and restarting may take,
+  how long it takes to boot after them, and how long a test waits for
+  console output it expects. A step's cost (`Step::cost`) is computed from
+  them, and a test's worst case (`TestCase::worst_case`) is `flash + boot +
+  cost(body)`. Tests never account for board timing themselves.
+  `treadmill` leases jobs by the worst cases.
+- **Boot.** The board's `boot` time is added to the timeout of the first
+  wait (`Expect`, `ctx.expect`, `ctx.wait_edge`, `ctx.retry`) after a
+  flash or `Reset`. It is part of the cost of the flash or `Reset`, not of
+  the wait.
+- **Console.** `Expect` waits for its text, consuming console output up to
+  and including it (so later waits never re-match it), and appends that
+  output to a window. `Check` runs a pure function over the window and
+  clears it; `Discard` clears it without checking, and so does `Reset`. A
+  `Check` cannot wait, so it costs nothing, and only sees output an
+  `Expect` confirmed. `Send` types its text one byte at a time.
+- **`Within(budget, f)`** is the procedural escape hatch. Its budget is a
+  conservative duration, chosen independently of the board, and is also
+  its cost. Each primitive of `Ctx` charges its cost on the board against
+  the budget before it runs: `ctx.expect` charges `Timing::expect`, and
+  `send`, `sleep`, `wait_edge`, `edges` and `retry` charge their
+  durations. A charge the budget cannot cover fails the test. What is
+  charged depends only on the board and the path the code takes, not on
+  the DUT's speed, so a budget too short on a board fails every run on it
+  that takes that path.
+- `ctx.retry(time, attempt)` charges `time` once, and its attempts draw
+  from that. It fails once that, or `time` of wall time, is used up.
+- There is no deadline: each primitive is bounded by its own cost, and time
+  spent on the host between primitives is neither charged nor enforced.
+- GPIO is procedural only (`ctx.read`, `press`, `release`, `click`,
+  `wait_edge`, `edges`). Every GPIO a test requires is made an input
+  (buttons released) before its body runs. GPIO tests observe DUT outputs
+  by sampling inputs and comparing edge times, not levels, so they do not
+  depend on active-high/low wiring. Buttons are pressed by driving the
+  line to its active level (the host spec's `active`, low if absent) and
+  released by switching it back to an input, leaving the DUT's pull
+  resistor to return it: the host never drives an active-low line high
+  into a DUT that may use a lower I/O voltage.
+- **Outcomes.** `tests::run` flashes the DUT and runs the body. A test
+  fails as `Failed { infra: true }` if the board, not the test, failed:
+  flashing or restarting failed, or took longer than its `Timing`.
 - `Requirement` matching is split into two distinct, separately-implemented
   concerns:
-  1. **Self-consistency** (test vs. its own declaration): enforced by the
-     `TestCtx` runtime assertion described above.
+  1. **Self-consistency** (test vs. its own declaration): `Ctx` fails a
+     test that uses a console or GPIO it does not require, as it uses it.
+     A unit test checks that every body with console steps outside of
+     `Within`s requires `Uart`. A macro/typestate-based static check was
+     rejected, to keep test code free of macros and easy to read.
   2. **Requirement vs. host/DUT capability** (test vs. a specific host):
      whether a DUT, as its host spec says it is wired, satisfies each
      requirement (`host::fit::satisfied_by`, and `host::fit::cel` for
@@ -322,7 +316,7 @@ by `BoardKind::name()` everywhere outside the Rust code (plans, test ids,
 `--board`, job labels): the Tock board directory name, which is also the
 host-spec DUT `board` (`qemu_rv64_virt`, `nrf52840dk`, `nucleo_f429zi`,
 ...). (The trait/
-composition design generalizes to more without changes to `Board`,
+composition design generalizes to more without changes to `Dut`,
 `Uart`, or `Gpio`.)
 
 ### 6.1 `QemuVirt`
@@ -336,8 +330,8 @@ composition design generalizes to more without changes to `Board`,
   with piped, non-blocking stdout as the UART transport (no QMP, no TCP
   serial socket — simplified relative to `qemu-virt-ci-runner` since the
   MVP test needs no key injection or screenshot comparison).
-- `Board::gpio()` always returns `None`. No virtual GPIO backend exists.
-- `Board::reset()` kills and waits on the child process (not a
+- `Dut::gpio()` always returns `None`. No virtual GPIO backend exists.
+- `Dut::reset()` kills and waits on the child process (not a
   process-group kill, unlike the existing `qemu-virt-ci-runner`).
 
 ### 6.2 `Nrf52840Dk`
@@ -364,7 +358,7 @@ composition design generalizes to more without changes to `Board`,
   `gpio0` → `P1.01`), then looks up that schematic name in `dut.gpio`, then
   opens the driver for that entry via `boards::open_gpio`. Logical names are
   indices into the corresponding Tock driver (LED, button, userspace GPIO).
-  Opened pins are released by `Board::reset()`.
+  Opened pins are released by `Dut::reset()`.
 - APPROTECT: before flashing, the CTRL-AP `APPROTECTSTATUS` register is
   read; if debug access is locked, the chip is mass-erased and unlocked
   via OpenOCD's `nrf52_recover`, and the test fails if it is still locked
@@ -522,9 +516,9 @@ tock-harness treadmill
   from now, and releases it when it ends, also on failure, by ending the
   lease now and removing the claim.
   - The lease (unless `--lease` gives one) covers setting up, then each
-    test's time limit plus a constant 30 s: the time limits already assume
-    every wait times out, so the constant covers flashing and resetting the
-    board (10-15 s on the nRF52840DK hosts) and slack. Setting up takes 2
+    test's worst case time (§4), which includes flashing, plus a constant
+    10 s for the host's own work, like resetting the board after the test.
+    Setting up takes 2
     minutes in a reused job (upload, tool check), and 8 in a new one, whose
     lease runs from its dispatch (boot, tool installation).
   - Jobs are labeled `tock-harness - <description>`, and `tock-harness (run
@@ -597,8 +591,9 @@ tock-harness treadmill
   lines of a multi-line message after the first are indented to align with
   it. `-v` enables debug,
   `-vv` trace; `RUST_LOG` also works. `run` logs each test (`=== id ===`,
-  flashing, `PASSED` / `FAILED: <reason>` / `SKIPPED: <reason>`) and its
-  steps: every UART `write`/`wait_for` (provided methods of `Uart`, over the
+  flashing, `PASSED` / `FAILED: <reason>` / `FAILED (infrastructure):
+  <reason>` / `SKIPPED: <reason>`) and its steps: every UART
+  `write_slowly`/`wait_for` (provided methods of `Uart`, over the
   backends' `send`/`receive_until`), button presses, edge waits and
   recordings; GPIO mode changes and writes, and UART output, at debug.
 - Tools the backends run (tockloader, openocd) go through `boards::run`,
@@ -680,8 +675,8 @@ tools/harness/src/
   prebuild.rs   # kernel/app/harness builds, Manifest
   run.rs        # running a plan on this host, reports, banner
   host/         # host-side drivers: host spec, serial, gpiochip, tool runner
-  boards/       # Board/Uart/Gpio traits, BoardKind, one backend (and BoardInfo) per board
-  tests/        # TestCase/TestCtx/Requirement, `tests!` registry, util, one file per test
+  boards/       # Dut/Uart/Gpio traits, BoardKind, one backend (and its Board) per board
+  tests/        # TestCase/Requirement, TESTS registry, Step/Ctx (body.rs), util, one file per test
   treadmill/    # the `treadmill` subcommand (jobs, tml, host matching), and `run`'s in-job reporting
 ```
 
@@ -692,14 +687,13 @@ from this document:
 
 - **Requirement-vs-host-capability preflight matching** (§4, item 2) is
   unimplemented. A `PlannedTest` whose `Requirement` a board cannot
-  satisfy is currently only discovered when the test body calls the
-  corresponding `TestCtx` accessor, which panics rather than producing a
-  clean `NotApplicable` outcome.
+  satisfy is currently only discovered when the test body uses it, which
+  fails the test rather than producing a clean `NotApplicable` outcome.
 - **No panic isolation** around test body execution in `run`. A panic
   (e.g. from the case above, or from any `unwrap`/`expect` inside a test
   or backend) aborts the entire `run` invocation rather than being
   recorded as a single `Failed` test.
-- Each board's kernel binary path (`BoardInfo::kernel`) is hardcoded
+- Each board's kernel binary path (`Board::kernel`) is hardcoded
   per board rather than derived from each board's own Makefile.
 - The `QemuVirt` backend's `tockloader --flash-file` invocation has not
   been verified against the installed `tockloader` version.
