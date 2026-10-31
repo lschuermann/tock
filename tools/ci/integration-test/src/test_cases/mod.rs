@@ -195,7 +195,7 @@ mod tests {
         assert_eq!(boards("led_odd"), ["qemu_rv64_virt"]);
         assert_eq!(
             boards("button_print"),
-            ["nrf52840dk", "nucleo_f429zi", "qemu_rv64_virt"]
+            ["litex_sim", "nrf52840dk", "nucleo_f429zi", "qemu_rv64_virt"]
         );
         // This test requires `gpio0`, which only these boards map:
         assert_eq!(boards("gpio_original"), ["nrf52840dk", "nucleo_f429zi"]);

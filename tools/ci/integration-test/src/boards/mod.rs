@@ -4,6 +4,7 @@
 
 pub mod esp32_c3;
 pub mod helpers;
+pub mod litex_sim;
 pub mod nrf52;
 pub mod nucleo_f429zi;
 pub mod qemu;

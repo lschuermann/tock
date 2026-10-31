@@ -9,7 +9,7 @@
 use super::Step::Within;
 use super::util::BUTTON0;
 use super::{Ctx, Requirement, TESTS, TestCase};
-use crate::boards::qemu;
+use crate::boards::{Board, litex_sim, qemu};
 use anyhow::{Result, bail};
 use std::time::Duration;
 
@@ -48,6 +48,15 @@ fn check_overrun_fault(ctx: &mut Ctx, other: &str, region: &str) -> Result<()> {
         bail!("the app did not overrun {region} after walking {other}");
     }
     ctx.expect("mpu_walk_region had a fault")?;
-    ctx.expect("---| Cortex-M Fault Status |---")?;
+    ctx.expect(fault_report(ctx.board()))?;
     Ok(())
+}
+
+/// Return the text with which the kernel of `board` reports the load access
+/// fault of a process.
+fn fault_report(board: &Board) -> &'static str {
+    match board == &litex_sim::BOARD {
+        true => "mcause: 0x00000005 (Load access fault)",
+        false => "---| Cortex-M Fault Status |---",
+    }
 }

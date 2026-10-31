@@ -4,7 +4,7 @@
 
 use super::Step::{Expect, Send, Sleep};
 use super::{Requirement, TESTS, TestCase};
-use crate::boards::{esp32_c3, qemu};
+use crate::boards::{esp32_c3, litex_sim, qemu};
 use std::time::Duration;
 
 #[linkme::distributed_slice(TESTS)]
@@ -16,6 +16,10 @@ static TEST: TestCase = TestCase {
         (
             &esp32_c3::BOARD,
             "the ESP32 UART driver does not implement receive_abort",
+        ),
+        (
+            &litex_sim::BOARD,
+            "the board's kernel has no process console, whose prompt the test waits for",
         ),
         (
             &qemu::RV64_VIRT,
