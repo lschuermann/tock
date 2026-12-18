@@ -203,9 +203,10 @@ impl Dut for Qemu {
         // CPU paused until the `cont` command below:
         let qmp = dir.join("qmp");
         let console = dir.join("console");
+        // `-display none`, such that QEMU needs no window system:
         let extra = format!(
-            "-qmp unix:{},server=on -chardev socket,id=console,path={},server=on \
-             -serial chardev:console -S",
+            "-display none -qmp unix:{},server=on \
+             -chardev socket,id=console,path={},server=on -serial chardev:console -S",
             qmp.display(),
             console.display()
         );
