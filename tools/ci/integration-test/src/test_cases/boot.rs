@@ -7,6 +7,7 @@ use super::{Ctx, Requirement, Step, TESTS, TestCase};
 use crate::boards::Board;
 use crate::boards::an385::AN385;
 use crate::boards::an386::AN386;
+use crate::boards::earlgrey_cw310::EARLGREY_CW310;
 use crate::boards::hifive1::HIFIVE1;
 use crate::boards::qemu_rv32_virt::QEMU_RV32_VIRT;
 use anyhow::Result;
@@ -38,6 +39,10 @@ pub const EXPECT_MAIN_LOOP: Step = Within(BOOT_BUDGET, |ctx| {
 ///
 /// The kernels of other boards are only checked to print [`DEFAULT`].
 static BOOT_MESSAGES: &[(&Board, &[&str])] = &[
+    (
+        &EARLGREY_CW310,
+        &["OpenTitan initialisation complete.", "Entering main loop"],
+    ),
     (
         &AN386,
         &[

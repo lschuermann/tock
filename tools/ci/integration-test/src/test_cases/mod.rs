@@ -223,7 +223,9 @@ mod tests {
         assert_eq!(boards("led_odd"), ["qemu_rv64_virt"]);
         assert_eq!(boards("button_print"), ["qemu_rv64_virt"]);
         assert_eq!(boards("sha256"), ["qemu_rv32_virt"]);
-        assert_eq!(boards("hello_world").len(), BOARDS.len());
+        // The kernel of earlgrey_cw310 loads no apps under QEMU:
+        assert_eq!(boards("boot").len(), BOARDS.len());
+        assert_eq!(boards("hello_world").len(), BOARDS.len() - 1);
         // hifive1 admits only tests with one app:
         assert!(!boards("c_hello_and_printf_long").contains(&"hifive1"));
         assert!(boards("printf_long").contains(&"hifive1"));
