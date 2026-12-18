@@ -50,8 +50,10 @@ pub struct PlannedTest {
     pub board: &'static Board,
     /// Label of the kernel artifact.
     pub kernel: String,
-    /// Labels of the app artifacts.
+    /// Labels of the app artifacts, of [`TestCase::apps`].
     pub apps: Vec<String>,
+    /// Labels of the app artifacts, of [`TestCase::build_only_apps`].
+    pub build_only_apps: Vec<String>,
 }
 
 impl PlannedTest {
@@ -149,21 +151,20 @@ impl Plan {
                     .iter()
                     .map(|t| t.to_string())
                     .collect();
-                let apps = test
-                    .apps
-                    .iter()
-                    .map(|app| match app {
-                        App::LibtockCExample(name) => plan.add_artifact(BuildSpec::LibtockCApp {
-                            name: name.to_string(),
-                            libtock_c_targets: libtock_c_targets.clone(),
-                        }),
-                    })
-                    .collect();
+                let mut app = |app: &App| match app {
+                    App::LibtockCExample(name) => plan.add_artifact(BuildSpec::LibtockCApp {
+                        name: name.to_string(),
+                        libtock_c_targets: libtock_c_targets.clone(),
+                    }),
+                };
+                let apps = test.apps.iter().map(&mut app).collect();
+                let build_only_apps = test.build_only_apps.iter().map(&mut app).collect();
                 plan.tests.push(PlannedTest {
                     test,
                     board,
                     kernel,
                     apps,
+                    build_only_apps,
                 });
             }
         }
@@ -202,7 +203,11 @@ impl Plan {
         let used: HashSet<&String> = self
             .tests
             .iter()
-            .flat_map(|t| std::iter::once(&t.kernel).chain(&t.apps))
+            .flat_map(|t| {
+                std::iter::once(&t.kernel)
+                    .chain(&t.apps)
+                    .chain(&t.build_only_apps)
+            })
             .collect();
         self.artifacts.retain(|label, _| used.contains(label));
         Ok(self)

@@ -192,6 +192,7 @@ mod tests {
             id: "test",
             requires,
             apps: &[],
+            build_only_apps: &[],
             steps,
         };
         let mut console = Console {

@@ -36,7 +36,7 @@ pub enum Requirement {
     Uart,
 }
 
-/// App to install for a test.
+/// App which a test uses.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum App {
     /// libtock-c app (a path under libtock-c's `examples/` dir)
@@ -50,8 +50,11 @@ pub struct TestCase {
     pub id: &'static str,
     /// Requirements on the DUTs that this test case can operate on.
     pub requires: &'static [Requirement],
-    /// Apps to install.
+    /// Apps to install before the test runs.
     pub apps: &'static [App],
+    /// Apps which are only built, and not installed (e.g., for the test to load
+    /// them while the kernel runs).
+    pub build_only_apps: &'static [App],
     /// Steps of the test, which are executed in order.
     pub steps: &'static [Step],
 }
