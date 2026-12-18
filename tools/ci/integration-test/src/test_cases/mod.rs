@@ -18,6 +18,7 @@ mod lua_hello;
 mod malloc_test01;
 mod malloc_test02;
 mod printf_long;
+mod process_console_hardfault;
 mod process_console_help;
 mod process_console_list;
 mod process_console_restart;
@@ -227,7 +228,7 @@ mod tests {
     fn console_steps_require_uart() {
         fn uses_console(step: &Step) -> bool {
             match *step {
-                Step::Expect(_) | Step::Send(_) | Step::Check(_) => true,
+                Step::Expect(_) | Step::Send(_) | Step::SendFatal(_) | Step::Check(_) => true,
                 Step::Sleep(_) | Step::Within(..) => false,
             }
         }

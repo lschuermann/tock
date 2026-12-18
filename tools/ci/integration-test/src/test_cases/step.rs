@@ -20,6 +20,7 @@ use crate::boards::{Board, Dut, Timing, Uart};
 use anyhow::{Result, anyhow, bail, ensure};
 use log::info;
 use serde::Serialize;
+use std::io::{self, ErrorKind};
 use std::mem;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -34,6 +35,14 @@ pub enum Step {
     Expect(&'static str),
     /// Type the given text on the console.
     Send(&'static str),
+    /// Type the given text on the console, which makes the kernel panic.
+    ///
+    /// Some kernels exit QEMU when they panic, which closes the console,
+    /// possibly before all of the text is typed (e.g., the `\n` after a command
+    /// which runs on `\r`). Unlike [`Step::Send`], this step tolerates that.
+    /// The output up to the exit remains available to `Expect` steps, which
+    /// should check that the kernel panicked as expected.
+    SendFatal(&'static str),
     /// Check the console output received by `Expect` steps since the last
     /// `Check`.
     Check(fn(&str, &Board) -> Result<()>),
@@ -48,7 +57,7 @@ impl Step {
     pub fn cost(&self, timing: &Timing) -> Duration {
         match *self {
             Step::Expect(_) => timing.expect,
-            Step::Send(text) => typing_time(text),
+            Step::Send(text) | Step::SendFatal(text) => typing_time(text),
             Step::Check(_) => Duration::ZERO,
             Step::Sleep(duration) | Step::Within(duration, _) => duration,
         }
@@ -58,6 +67,14 @@ impl Step {
 /// Return the time it takes to type `text` on the console.
 fn typing_time(text: &str) -> Duration {
     TYPING_DELAY * text.len() as u32
+}
+
+/// Check if writing to the console failed with `error` because the other end
+/// closed it.
+fn is_closed(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<io::Error>()
+        .is_some_and(|e| matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset))
 }
 
 /// Return an error if the operation `what`, which started at `start`, took
@@ -154,6 +171,7 @@ impl Ctx<'_> {
         match *step {
             Step::Expect(needle) => self.expect(needle).map(drop),
             Step::Send(text) => self.send(text),
+            Step::SendFatal(text) => self.send_fatal(text),
             Step::Check(check) => check(&mem::take(&mut self.output), self.board()),
             Step::Sleep(duration) => self.sleep(duration),
             Step::Within(budget, run) => {
@@ -219,6 +237,18 @@ impl Ctx<'_> {
         self.uart()?.write_slowly(text.as_bytes(), TYPING_DELAY)
     }
 
+    /// Type `text` on the console, and tolerate that the console closes (see
+    /// [`Step::SendFatal`]).
+    fn send_fatal(&mut self, text: &str) -> Result<()> {
+        match self.send(text) {
+            Err(e) if is_closed(&e) => {
+                info!("  the console closed while typing");
+                Ok(())
+            }
+            result => result,
+        }
+    }
+
     /// Sleep for `duration`.
     pub fn sleep(&mut self, duration: Duration) -> Result<()> {
         self.charge(duration)?;
@@ -235,13 +265,19 @@ mod tests {
     use crate::boards::helpers::console_buffer::ConsoleBuffer;
     use crate::boards::qemu_rv64_virt::QEMU_RV64_VIRT;
 
-    /// Mock board with `output` pending on its console.
+    /// Mock board with `output` pending on its console, which closes once it
+    /// receives a `\r`.
     struct Console {
         output: ConsoleBuffer,
+        closed: bool,
     }
 
     impl Uart for Console {
-        fn send(&mut self, _: &[u8]) -> Result<()> {
+        fn send(&mut self, bytes: &[u8]) -> Result<()> {
+            if self.closed {
+                return Err(io::Error::from(ErrorKind::BrokenPipe).into());
+            }
+            self.closed = bytes.contains(&b'\r');
             Ok(())
         }
         fn receive_until(&mut self, needle: &str, _: Duration) -> Result<String> {
@@ -288,6 +324,7 @@ mod tests {
         };
         let mut console = Console {
             output: ConsoleBuffer::new(),
+            closed: false,
         };
         console.output.push(output.as_bytes());
         run(&mut console, &case, Path::new("kernel"), &[])
@@ -337,6 +374,18 @@ mod tests {
             run_on("abc", &[Requirement::Uart], STEPS),
             TestOutcome::Passed
         );
+    }
+
+    #[test]
+    fn only_send_fatal_tolerates_a_closing_console() {
+        const UART: &[Requirement] = &[Requirement::Uart];
+        const SEND: &[Step] = &[Send("a\r\n"), Expect("panic")];
+        const FATAL: &[Step] = &[SendFatal("a\r\n"), Expect("panic")];
+        let closed = io::Error::from(ErrorKind::BrokenPipe).to_string();
+        assert_eq!(run_on("panic", UART, SEND), failed(&closed));
+        assert_eq!(run_on("panic", UART, FATAL), TestOutcome::Passed);
+        // The expected output must still be there:
+        assert_eq!(run_on("", UART, FATAL), failed("no \"panic\""));
     }
 
     #[test]
