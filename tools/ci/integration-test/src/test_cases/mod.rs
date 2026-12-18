@@ -7,6 +7,7 @@ mod util;
 
 // Test definitions in modules:
 mod boot;
+mod button_print;
 mod c_hello_and_printf_long;
 mod console;
 mod exit;
@@ -215,6 +216,7 @@ mod tests {
             names
         };
         assert_eq!(boards("led_odd"), ["qemu_rv64_virt"]);
+        assert_eq!(boards("button_print"), ["qemu_rv64_virt"]);
         assert_eq!(boards("hello_world").len(), BOARDS.len());
         // hifive1 admits only tests with one app:
         assert!(!boards("c_hello_and_printf_long").contains(&"hifive1"));

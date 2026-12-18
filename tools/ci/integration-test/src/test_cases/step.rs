@@ -22,6 +22,7 @@ use fs_err as fs;
 use log::info;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::any::{Any, type_name};
 use std::io::{self, ErrorKind};
 use std::mem;
 use std::path::{Path, PathBuf};
@@ -132,7 +133,7 @@ impl TestOutcome {
 /// Flashing failures are reported as infrastructure failures. Screens captured
 /// by the test are saved to `log_dir`.
 pub fn run(
-    dut: &mut dyn Dut,
+    dut: &mut (dyn Dut + 'static),
     case: &TestCase,
     kernel: &Path,
     apps: &[&Path],
@@ -171,7 +172,7 @@ pub fn run(
 
 /// State of a running test, which is passed to the code of [`Step::Within`].
 pub struct Ctx<'a> {
-    dut: &'a mut dyn Dut,
+    dut: &'a mut (dyn Dut + 'static),
     requires: &'static [Requirement],
     timing: &'static Timing,
     /// Console output received by `Expect` steps since the last `Check`.
@@ -221,6 +222,15 @@ impl Ctx<'_> {
                 self.dut.board()
             ),
         }
+    }
+
+    /// Return the backend of the board as its concrete type `T`, for tests of
+    /// something which only this backend provides.
+    pub fn backend<T: Dut>(&mut self) -> Result<&mut T> {
+        let board = self.board();
+        let dut: &mut dyn Any = self.dut;
+        dut.downcast_mut()
+            .with_context(|| format!("the backend of {board} is not {}", type_name::<T>()))
     }
 
     /// Return the board the test runs on.

@@ -11,6 +11,7 @@ pub mod qemu_rv64_virt;
 
 use crate::test_cases::{Requirement, TestCase};
 use anyhow::{Result, anyhow, bail};
+use std::any::Any;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -97,6 +98,10 @@ pub enum Feature {
     /// The board has a screen, which its backend captures through
     /// [`Dut::screen`].
     Display,
+    /// The board has a VirtIO keyboard, which its QEMU backend sends key events
+    /// to through
+    /// [`Qemu::send_key_event`](families::qemu::Qemu::send_key_event).
+    VirtioKeyboard,
     /// The kernel has a process console on its console UART, which has the
     /// `hardfault` command to cause a kernel HardFault (or its equivalent).
     ProcessConsole,
@@ -222,7 +227,7 @@ pub trait Uart {
 ///
 /// It holds the state of this device, such as connections to an emulator or to
 /// the device's console.
-pub trait Dut {
+pub trait Dut: Any {
     /// Return the board this device is an instance of.
     fn board(&self) -> &'static Board;
     /// Write `kernel` and `apps` to the device and start them.
