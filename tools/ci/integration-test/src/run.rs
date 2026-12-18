@@ -159,7 +159,7 @@ fn run_tests(plan: &Plan, artifacts: &Path, tock: &Path, log_dir: &Path) -> Vec<
         let apps: Vec<&Path> = apps.iter().map(PathBuf::as_path).collect();
 
         let mut dut = (planned.board.open)(tock);
-        let outcome = crate::test_cases::run(&mut *dut, planned.test, &kernel, &apps);
+        let outcome = crate::test_cases::run(&mut *dut, planned.test, &kernel, &apps, log_dir);
         if let Some(uart) = dut.uart() {
             write_log(log_dir, &id, uart.transcript());
         }

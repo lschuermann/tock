@@ -14,6 +14,8 @@ mod hello_loop;
 mod hello_world;
 mod hello_world_process_console;
 mod ipc_rot13;
+mod led_odd;
+mod led_odd_tock_logo;
 mod lua_hello;
 mod malloc_test01;
 mod malloc_test02;
@@ -25,6 +27,7 @@ mod process_console_restart;
 mod process_console_stop_start;
 mod stack_size_test01;
 mod stack_size_test02;
+mod tock_logo;
 mod unexpected_rx;
 
 pub use step::{Ctx, Step, TestOutcome, run};
@@ -211,6 +214,7 @@ mod tests {
             names.sort_unstable();
             names
         };
+        assert_eq!(boards("led_odd"), ["qemu_rv64_virt"]);
         assert_eq!(boards("hello_world").len(), BOARDS.len());
         // hifive1 admits only tests with one app:
         assert!(!boards("c_hello_and_printf_long").contains(&"hifive1"));
@@ -229,7 +233,7 @@ mod tests {
         fn uses_console(step: &Step) -> bool {
             match *step {
                 Step::Expect(_) | Step::Send(_) | Step::SendFatal(_) | Step::Check(_) => true,
-                Step::Sleep(_) | Step::Within(..) => false,
+                Step::Screen(_) | Step::Sleep(_) | Step::Within(..) => false,
             }
         }
         for tc in TESTS {

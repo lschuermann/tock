@@ -10,7 +10,7 @@ pub mod hifive1;
 pub mod qemu_rv64_virt;
 
 use crate::test_cases::{Requirement, TestCase};
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::LazyLock;
@@ -94,6 +94,9 @@ pub struct Timing {
 /// Feature of a board, beyond its console, which tests may require.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
+    /// The board has a screen, which its backend captures through
+    /// [`Dut::screen`].
+    Display,
     /// The kernel has a process console on its console UART, which has the
     /// `hardfault` command to cause a kernel HardFault (or its equivalent).
     ProcessConsole,
@@ -229,6 +232,13 @@ pub trait Dut {
     fn reset(&mut self) -> Result<()>;
     /// Return the device's console, or `None` if the device has no console.
     fn uart(&mut self) -> Option<&mut dyn Uart>;
+    /// Capture the device's screen as a PPM image.
+    ///
+    /// The default implementation returns an error, for devices without a
+    /// screen.
+    fn screen(&mut self) -> Result<Vec<u8>> {
+        bail!("{} has no screen", self.board())
+    }
 }
 
 #[cfg(test)]

@@ -203,7 +203,8 @@ impl Dut for Qemu {
         // CPU paused until the `cont` command below:
         let qmp = dir.join("qmp");
         let console = dir.join("console");
-        // `-display none`, such that QEMU needs no window system:
+        // `-display none`, such that QEMU needs no window system: `screendump`
+        // captures the screen without a display.
         let extra = format!(
             "-display none -qmp unix:{},server=on \
              -chardev socket,id=console,path={},server=on -serial chardev:console -S",
@@ -248,6 +249,13 @@ impl Dut for Qemu {
 
     fn uart(&mut self) -> Option<&mut dyn Uart> {
         Some(self)
+    }
+
+    fn screen(&mut self) -> Result<Vec<u8>> {
+        let dir = self.dir.as_ref().context("QEMU is not running")?;
+        let path = dir.path().join("screen.ppm");
+        self.qmp("screendump", json!({ "filename": path }))?;
+        Ok(fs_err::read(&path)?)
     }
 }
 
