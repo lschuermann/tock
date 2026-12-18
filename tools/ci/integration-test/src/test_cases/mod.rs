@@ -3,9 +3,11 @@
 // Copyright Tock Contributors 2026.
 
 mod step;
+mod tab;
 mod util;
 
 // Test definitions in modules:
+mod app_loader_ymodem;
 mod boot;
 mod button_print;
 mod c_hello_and_printf_long;
@@ -92,8 +94,8 @@ pub struct TestCase {
     pub requires: &'static [Requirement],
     /// Apps to install before the test runs.
     pub apps: &'static [App],
-    /// Apps which are only built, and not installed (e.g., for the test to load
-    /// them while the kernel runs).
+    /// Apps which are only built, and not installed. The test gets their TABs
+    /// from [`Ctx::tab`] (e.g., to load them while the kernel runs).
     pub build_only_apps: &'static [App],
     /// Boards on which the test is known to fail, although it ought to pass
     /// (e.g., because of a kernel bug which is yet to be fixed), along with the

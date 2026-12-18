@@ -157,9 +157,22 @@ fn run_tests(plan: &Plan, artifacts: &Path, tock: &Path, log_dir: &Path) -> Vec<
             .map(|label| plan.artifact_path(artifacts, label))
             .collect();
         let apps: Vec<&Path> = apps.iter().map(PathBuf::as_path).collect();
+        let build_only_apps: Vec<PathBuf> = planned
+            .build_only_apps
+            .iter()
+            .map(|label| plan.artifact_path(artifacts, label))
+            .collect();
+        let build_only_apps: Vec<&Path> = build_only_apps.iter().map(PathBuf::as_path).collect();
 
         let mut dut = (planned.board.open)(tock);
-        let outcome = crate::test_cases::run(&mut *dut, planned.test, &kernel, &apps, log_dir);
+        let outcome = crate::test_cases::run(
+            &mut *dut,
+            planned.test,
+            &kernel,
+            &apps,
+            &build_only_apps,
+            log_dir,
+        );
         if let Some(uart) = dut.uart() {
             write_log(log_dir, &id, uart.transcript());
         }

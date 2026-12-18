@@ -8,6 +8,7 @@ pub mod helpers;
 // Board definitions in modules:
 pub mod an385;
 pub mod an386;
+pub mod an386_appload;
 pub mod earlgrey_cw310;
 pub mod hifive1;
 pub mod qemu_rv32_virt;
@@ -17,6 +18,9 @@ use crate::test_cases::{Requirement, TestCase};
 use anyhow::{Result, anyhow, bail};
 use std::any::Any;
 use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -106,6 +110,9 @@ pub enum Feature {
     /// to through
     /// [`Qemu::send_key_event`](families::qemu::Qemu::send_key_event).
     VirtioKeyboard,
+    /// The board has a second UART, which its backend exposes through
+    /// [`Dut::second_uart`].
+    SecondUart,
     /// The kernel has a process console on its console UART, which has the
     /// `hardfault` command to cause a kernel HardFault (or its equivalent).
     ProcessConsole,
@@ -254,6 +261,27 @@ pub trait Dut: Any {
     /// screen.
     fn screen(&mut self) -> Result<Vec<u8>> {
         bail!("{} has no screen", self.board())
+    }
+
+    /// Return the device's second UART, as a raw byte stream.
+    ///
+    /// The default implementation returns an error, for devices without a
+    /// second UART.
+    fn second_uart(&mut self) -> Result<&mut dyn RawUart> {
+        bail!("{} has no second UART", self.board())
+    }
+}
+
+/// Raw byte stream of a UART, for tests which speak a protocol over it.
+pub trait RawUart: Read + Write + AsFd + Send {
+    /// Return another handle to the same UART, such that tests can read and
+    /// write it at once, or use it from another thread.
+    fn try_clone(&self) -> std::io::Result<Box<dyn RawUart>>;
+}
+
+impl RawUart for UnixStream {
+    fn try_clone(&self) -> std::io::Result<Box<dyn RawUart>> {
+        Ok(Box::new(UnixStream::try_clone(self)?))
     }
 }
 

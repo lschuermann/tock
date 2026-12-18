@@ -15,8 +15,8 @@
 //! Thus, a budget which is too short fails every run on a board that takes this
 //! path, independent of the speed of the device.
 
-use super::{Requirement, TestCase};
-use crate::boards::{Board, Dut, Feature, Timing, Uart};
+use super::{App, Requirement, TestCase};
+use crate::boards::{Board, Dut, Feature, RawUart, Timing, Uart};
 use anyhow::{Context, Result, anyhow, bail, ensure};
 use fs_err as fs;
 use log::info;
@@ -130,13 +130,16 @@ impl TestOutcome {
 
 /// Flash `kernel` and `apps` onto `dut` and run the steps of `case`.
 ///
-/// Flashing failures are reported as infrastructure failures. Screens captured
-/// by the test are saved to `log_dir`.
+/// `apps` and `build_only_apps` are the TABs of [`TestCase::apps`] and
+/// [`TestCase::build_only_apps`], in their order there. Flashing failures are
+/// reported as infrastructure failures. Screens captured by the test are saved
+/// to `log_dir`.
 pub fn run(
     dut: &mut (dyn Dut + 'static),
     case: &TestCase,
     kernel: &Path,
     apps: &[&Path],
+    build_only_apps: &[&Path],
     log_dir: &Path,
 ) -> TestOutcome {
     let timing = &dut.board().timing;
@@ -156,6 +159,17 @@ pub fn run(
     let mut ctx = Ctx {
         dut,
         requires: case.requires,
+        tabs: case
+            .apps
+            .iter()
+            .chain(case.build_only_apps)
+            .copied()
+            .zip(
+                apps.iter()
+                    .chain(build_only_apps)
+                    .map(|tab| tab.to_path_buf()),
+            )
+            .collect(),
         timing,
         output: String::new(),
         boot: timing.boot,
@@ -174,6 +188,8 @@ pub fn run(
 pub struct Ctx<'a> {
     dut: &'a mut (dyn Dut + 'static),
     requires: &'static [Requirement],
+    /// TABs of the apps of the test, installed or not.
+    tabs: Vec<(App, PathBuf)>,
     timing: &'static Timing,
     /// Console output received by `Expect` steps since the last `Check`.
     output: String,
@@ -207,8 +223,9 @@ impl Ctx<'_> {
     /// Charge `time` against the budget of the running `Within` step.
     ///
     /// Outside of a `Within` step, costs are known statically and nothing is
-    /// charged.
-    fn charge(&mut self, time: Duration) -> Result<()> {
+    /// charged. Code of a `Within` step charges the time it spends itself (e.g.,
+    /// to transfer a file), before it spends it.
+    pub fn charge(&mut self, time: Duration) -> Result<()> {
         let Some(budget) = &mut self.budget else {
             return Ok(());
         };
@@ -236,6 +253,26 @@ impl Ctx<'_> {
     /// Return the board the test runs on.
     pub fn board(&self) -> &'static Board {
         self.dut.board()
+    }
+
+    /// Return the TAB of `app`, one of [`TestCase::apps`] or
+    /// [`TestCase::build_only_apps`].
+    pub fn tab(&self, app: App) -> Result<&Path> {
+        self.tabs
+            .iter()
+            .find(|(a, _)| *a == app)
+            .map(|(_, tab)| tab.as_path())
+            .with_context(|| format!("{app:?} is no app of the test"))
+    }
+
+    /// Return the second UART of the board, which the test must require.
+    pub fn second_uart(&mut self) -> Result<&mut dyn RawUart> {
+        ensure!(
+            self.requires
+                .contains(&Requirement::Feature(Feature::SecondUart)),
+            "test used the second UART without requiring `SecondUart`"
+        );
+        self.dut.second_uart()
     }
 
     fn uart(&mut self) -> Result<&mut dyn Uart> {
@@ -388,7 +425,14 @@ mod tests {
         };
         console.output.push(output.as_bytes());
         let logs = tempfile::tempdir().unwrap();
-        run(&mut console, &case, Path::new("kernel"), &[], logs.path())
+        run(
+            &mut console,
+            &case,
+            Path::new("kernel"),
+            &[],
+            &[],
+            logs.path(),
+        )
     }
 
     fn failed(reason: &str) -> TestOutcome {
