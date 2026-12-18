@@ -18,6 +18,7 @@ pub static QEMU_RV64_VIRT: Board = Board {
         Feature::VirtioKeyboard,
         Feature::ProcessConsole,
         Feature::Ipc,
+        Feature::SyscallReturnTest,
     ],
     admits: admit_all,
     timing: TIMING,

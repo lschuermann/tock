@@ -107,6 +107,9 @@ pub enum Feature {
     ProcessConsole,
     /// The kernel has the IPC driver.
     Ipc,
+    /// The kernel has the syscall-return test driver of the `test-ci`
+    /// configurations.
+    SyscallReturnTest,
 }
 
 /// Admit every test (see [`Board::admits`]).

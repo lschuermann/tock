@@ -28,6 +28,7 @@ mod process_console_restart;
 mod process_console_stop_start;
 mod stack_size_test01;
 mod stack_size_test02;
+mod syscall_return;
 mod tock_logo;
 mod unexpected_rx;
 
