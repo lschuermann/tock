@@ -7,6 +7,7 @@ pub mod helpers;
 
 // Board definitions in modules:
 pub mod hifive1;
+pub mod qemu_rv32_virt;
 pub mod qemu_rv64_virt;
 
 use crate::test_cases::{Requirement, TestCase};
@@ -107,9 +108,13 @@ pub enum Feature {
     ProcessConsole,
     /// The kernel has the IPC driver.
     Ipc,
+    /// The kernel has the SHA-256 driver.
+    Sha,
     /// The kernel has the syscall-return test driver of the `test-ci`
     /// configurations.
     SyscallReturnTest,
+    /// The kernel has the isolated nonvolatile storage driver.
+    IsolatedNonvolatileStorage,
 }
 
 /// Admit every test (see [`Board::admits`]).

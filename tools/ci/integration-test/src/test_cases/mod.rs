@@ -15,6 +15,7 @@ mod hello_loop;
 mod hello_world;
 mod hello_world_process_console;
 mod ipc_rot13;
+mod isolated_nonvolatile_storage;
 mod led_odd;
 mod led_odd_tock_logo;
 mod lua_hello;
@@ -26,6 +27,9 @@ mod process_console_help;
 mod process_console_list;
 mod process_console_restart;
 mod process_console_stop_start;
+mod restart;
+mod rng;
+mod sha256;
 mod stack_size_test01;
 mod stack_size_test02;
 mod syscall_return;
@@ -218,6 +222,7 @@ mod tests {
         };
         assert_eq!(boards("led_odd"), ["qemu_rv64_virt"]);
         assert_eq!(boards("button_print"), ["qemu_rv64_virt"]);
+        assert_eq!(boards("sha256"), ["qemu_rv32_virt"]);
         assert_eq!(boards("hello_world").len(), BOARDS.len());
         // hifive1 admits only tests with one app:
         assert!(!boards("c_hello_and_printf_long").contains(&"hifive1"));

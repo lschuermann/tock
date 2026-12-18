@@ -6,6 +6,7 @@ use super::Step::Within;
 use super::{Ctx, Requirement, Step, TESTS, TestCase};
 use crate::boards::Board;
 use crate::boards::hifive1::HIFIVE1;
+use crate::boards::qemu_rv32_virt::QEMU_RV32_VIRT;
 use anyhow::Result;
 use std::time::Duration;
 
@@ -34,10 +35,19 @@ pub const EXPECT_MAIN_LOOP: Step = Within(BOOT_BUDGET, |ctx| {
 /// Messages which the kernel of each board prints while it boots, in order.
 ///
 /// The kernels of other boards are only checked to print [`DEFAULT`].
-static BOOT_MESSAGES: &[(&Board, &[&str])] = &[(
-    &HIFIVE1,
-    &["HiFive1 initialization complete.", "Entering main loop."],
-)];
+static BOOT_MESSAGES: &[(&Board, &[&str])] = &[
+    (
+        &HIFIVE1,
+        &["HiFive1 initialization complete.", "Entering main loop."],
+    ),
+    (
+        &QEMU_RV32_VIRT,
+        &[
+            "QEMU RISC-V 32-bit \"virt\" machine, initialization complete.",
+            "Starting main kernel loop.",
+        ],
+    ),
+];
 
 /// Messages of the boards not in [`BOOT_MESSAGES`], which most kernels print
 /// once they enter their main loop. Each board's last message marks the start

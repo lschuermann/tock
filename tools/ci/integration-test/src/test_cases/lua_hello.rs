@@ -5,6 +5,7 @@
 use super::Step::Expect;
 use super::{App, Requirement, TESTS, TestCase};
 use crate::boards::hifive1::HIFIVE1;
+use crate::boards::qemu_rv32_virt::QEMU_RV32_VIRT;
 use crate::boards::qemu_rv64_virt::QEMU_RV64_VIRT;
 
 #[linkme::distributed_slice(TESTS)]
@@ -17,6 +18,10 @@ static TEST: TestCase = TestCase {
         (
             &HIFIVE1,
             "QEMU exits while the app runs (not yet investigated)",
+        ),
+        (
+            &QEMU_RV32_VIRT,
+            "the app faults, and QEMU exits (not yet investigated)",
         ),
         (
             &QEMU_RV64_VIRT,
