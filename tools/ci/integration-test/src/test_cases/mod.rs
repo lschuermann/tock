@@ -5,11 +5,19 @@
 mod step;
 
 // Test definitions in modules:
+mod hello_loop;
 mod hello_world;
+mod ipc_rot13;
+mod lua_hello;
+mod malloc_test01;
+mod malloc_test02;
+mod printf_long;
+mod stack_size_test01;
+mod stack_size_test02;
 
 pub use step::{Step, TestOutcome, run};
 
-use crate::boards::{BOARDS, Board};
+use crate::boards::{BOARDS, Board, Feature};
 use std::collections::HashMap;
 use std::sync::LazyLock;
 
@@ -34,6 +42,17 @@ static TESTS_BY_ID: LazyLock<HashMap<&'static str, &'static TestCase>> = LazyLoc
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Requirement {
     Uart,
+    Feature(Feature),
+}
+
+impl Requirement {
+    /// Return a short description of this requirement.
+    pub fn describe(&self) -> String {
+        match *self {
+            Requirement::Uart => "console".to_string(),
+            Requirement::Feature(feature) => format!("{feature:?}"),
+        }
+    }
 }
 
 /// App which a test uses.
@@ -55,6 +74,19 @@ pub struct TestCase {
     /// Apps which are only built, and not installed (e.g., for the test to load
     /// them while the kernel runs).
     pub build_only_apps: &'static [App],
+    /// Boards on which the test is known to fail, although it ought to pass
+    /// (e.g., because of a kernel bug which is yet to be fixed), along with the
+    /// reason for each.
+    ///
+    /// Selections with wildcards leave these tests out, and `run` reports them
+    /// as known broken. Selecting such a test by its exact `<test>@<board>`
+    /// runs it anyway, such as to check a fix.
+    ///
+    /// This is only for bugs: a test which a board can never run belongs in
+    /// the test's [`requires`](TestCase::requires) (e.g., a missing kernel
+    /// driver) or in the board's [`admits`](Board::admits) (e.g., too few app
+    /// slots).
+    pub known_broken: &'static [(&'static Board, &'static str)],
     /// Steps of the test, which are executed in order.
     pub steps: &'static [Step],
 }
@@ -70,11 +102,35 @@ impl TestCase {
             .ok_or_else(|| anyhow::anyhow!("unknown test {id:?}"))
     }
 
-    /// Return the boards which provide all requirements of this test.
+    /// Return the boards which can run this test: those which provide all of
+    /// its requirements, and admit it.
+    ///
+    /// This includes the boards on which the test is known to be broken.
     pub fn boards(&self) -> impl Iterator<Item = &'static Board> + '_ {
         BOARDS
             .iter()
-            .filter(|board| self.requires.iter().all(|r| board.provides(*r)))
+            .filter(|board| self.why_not_on(board).is_none())
+    }
+
+    /// Return why `board` cannot run this test, or `None` if it can.
+    ///
+    /// The reason lists the requirements which the board does not provide, or
+    /// is the reason the board does not admit the test.
+    pub fn why_not_on(&self, board: &Board) -> Option<String> {
+        let mut missing: Vec<String> = self
+            .requires
+            .iter()
+            .filter(|r| !board.provides(**r))
+            .map(Requirement::describe)
+            .collect();
+        if !missing.is_empty() {
+            missing.sort();
+            missing.dedup();
+            return Some(format!("{board} does not provide {}", missing.join(", ")));
+        }
+        (board.admits)(self)
+            .err()
+            .map(|reason| format!("{board} does not admit the test: {reason}"))
     }
 
     /// Return the longest time the test may take on `board`. This includes
@@ -83,6 +139,14 @@ impl TestCase {
         let timing = &board.timing;
         let steps: std::time::Duration = self.steps.iter().map(|s| s.cost(timing)).sum();
         timing.flash + timing.boot + steps
+    }
+
+    /// Return the reason this test is known to be broken on `board`, if it is.
+    pub fn known_broken_reason(&self, board: &Board) -> Option<&'static str> {
+        self.known_broken
+            .iter()
+            .find(|(b, _)| *b == board)
+            .map(|(_, reason)| *reason)
     }
 }
 
@@ -129,8 +193,13 @@ mod tests {
 
     #[test]
     fn boards_follow_from_requirements() {
-        let hello = TestCase::from_id("hello_world").unwrap();
-        assert_eq!(hello.boards().count(), BOARDS.len());
+        let boards = |id: &str| -> Vec<&str> {
+            let tc = TestCase::from_id(id).unwrap();
+            let mut names: Vec<&str> = tc.boards().map(|b| b.name).collect();
+            names.sort_unstable();
+            names
+        };
+        assert_eq!(boards("hello_world").len(), BOARDS.len());
     }
 
     #[test]
@@ -143,6 +212,15 @@ mod tests {
         for tc in TESTS {
             if tc.steps.iter().any(|s| matches!(s, Step::Expect(_))) {
                 assert!(tc.requires.contains(&Requirement::Uart), "{}", tc.id);
+            }
+        }
+    }
+
+    #[test]
+    fn known_broken_boards_are_boards_of_the_test() {
+        for tc in TESTS {
+            for (board, _) in tc.known_broken {
+                assert!(tc.boards().any(|b| b == *board), "{}", tc.id);
             }
         }
     }

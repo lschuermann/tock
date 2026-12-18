@@ -4,7 +4,7 @@
 
 use crate::boards::Board;
 use crate::test_cases::{App, TESTS, TestCase};
-use anyhow::{Context, Result, anyhow, ensure};
+use anyhow::{Context, Result, anyhow, bail, ensure};
 use fs_err as fs;
 use log::info;
 use serde::{Deserialize, Serialize};
@@ -39,10 +39,13 @@ pub struct Plan {
     /// Artifacts to build, by label.
     pub artifacts: BTreeMap<String, BuildSpec>,
     pub tests: Vec<PlannedTest>,
+    /// Selected tests which are known to be broken on their board (see
+    /// [`TestCase::known_broken`]), and are left out.
+    pub known_broken: Vec<KnownBrokenTest>,
 }
 
 /// A test, planned on a specific board.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PlannedTest {
     #[serde(with = "crate::test_cases::by_id")]
     pub test: &'static TestCase,
@@ -58,6 +61,25 @@ pub struct PlannedTest {
 
 impl PlannedTest {
     /// Return the id of the planned test, in the form `<test>@<board>`.
+    pub fn id(&self) -> String {
+        format!("{}@{}", self.test.id, self.board)
+    }
+}
+
+/// A test which is known to be broken on a board (see
+/// [`TestCase::known_broken`]).
+#[derive(Clone, Serialize, Deserialize)]
+pub struct KnownBrokenTest {
+    #[serde(with = "crate::test_cases::by_id")]
+    pub test: &'static TestCase,
+    #[serde(with = "crate::boards::by_name")]
+    pub board: &'static Board,
+    /// Why the test is broken on the board.
+    pub reason: String,
+}
+
+impl KnownBrokenTest {
+    /// Return the id of the test on the board, in the form `<test>@<board>`.
     pub fn id(&self) -> String {
         format!("{}@{}", self.test.id, self.board)
     }
@@ -139,9 +161,12 @@ impl Plan {
 
     /// Compute a plan for the tests selected by `selection`.
     pub fn compute(selection: &Selection) -> Result<Plan> {
+        // This plans the known-broken tests too, which `select` leaves out
+        // unless they are selected by their exact id:
         let mut plan = Plan {
             artifacts: BTreeMap::new(),
             tests: Vec::new(),
+            known_broken: Vec::new(),
         };
         for test in TESTS {
             for board in test.boards() {
@@ -191,14 +216,43 @@ impl Plan {
     }
 
     /// Filter tests and artifacts by `selection`.
+    ///
+    /// A test which is known to be broken on its board is only kept if a
+    /// selector names it exactly (`<test>@<board>`). Otherwise, it moves to
+    /// [`Plan::known_broken`] if the selection matches it.
     pub fn select(mut self, selection: &Selection) -> Result<Plan> {
         for selector in &selection.tests {
-            ensure!(
-                self.tests.iter().any(|t| selector.matches(t.test, t.board)),
-                "--test {selector} matches no planned test"
-            );
+            self.check_matches(selector)?;
         }
-        self.tests.retain(|t| selection.matches(t.test, t.board));
+
+        let (tests, broken) = self
+            .tests
+            .into_iter()
+            .filter(|t| selection.matches(t.test, t.board))
+            .partition(|t| {
+                t.test.known_broken_reason(t.board).is_none()
+                    || selection
+                        .tests
+                        .iter()
+                        .any(|s| s.is_exactly(t.test, t.board))
+            });
+        self.tests = tests;
+
+        self.known_broken
+            .retain(|k| selection.matches(k.test, k.board));
+        self.known_broken
+            .extend(broken.into_iter().map(|t: PlannedTest| {
+                KnownBrokenTest {
+                    test: t.test,
+                    board: t.board,
+                    reason: t
+                        .test
+                        .known_broken_reason(t.board)
+                        .unwrap_or_default()
+                        .to_string(),
+                }
+            }));
+        self.known_broken.sort_by_key(|k| (k.test.id, k.board.name));
 
         let used: HashSet<&String> = self
             .tests
@@ -211,6 +265,46 @@ impl Plan {
             .collect();
         self.artifacts.retain(|label, _| used.contains(label));
         Ok(self)
+    }
+
+    /// Check that `selector` matches a planned test which is not known to be
+    /// broken, or names one exactly. Otherwise, return an error which explains
+    /// why the selected tests cannot run.
+    fn check_matches(&self, selector: &Selector) -> Result<()> {
+        let (broken, working): (Vec<&PlannedTest>, Vec<&PlannedTest>) = self
+            .tests
+            .iter()
+            .filter(|t| selector.matches(t.test, t.board))
+            .partition(|t| t.test.known_broken_reason(t.board).is_some());
+        if !working.is_empty() || broken.iter().any(|t| selector.is_exactly(t.test, t.board)) {
+            return Ok(());
+        }
+        let broken: Vec<String> = broken
+            .iter()
+            .map(|t| {
+                let reason = t.test.known_broken_reason(t.board).unwrap_or_default();
+                format!("{} ({reason})", t.id())
+            })
+            .chain(
+                self.known_broken
+                    .iter()
+                    .filter(|k| selector.matches(k.test, k.board))
+                    .map(|k| format!("{} ({})", k.id(), k.reason)),
+            )
+            .collect();
+        ensure!(
+            broken.is_empty(),
+            "--test {selector} matches only tests which are known to be broken, which \
+             run when selected by their exact `<test>@<board>`: {}",
+            broken.join(", ")
+        );
+        match (selector.test, selector.board) {
+            (Some(test), Some(board)) => match test.why_not_on(board) {
+                Some(reason) => bail!("--test {selector} cannot run: {reason}"),
+                None => bail!("--test {selector} is not in the plan"),
+            },
+            _ => bail!("--test {selector} matches no planned test"),
+        }
     }
 
     /// Return a human-readable summary of the plan.
@@ -243,6 +337,9 @@ impl Plan {
                 worst_case.as_millis().div_ceil(1000),
                 tests.join(", ")
             );
+        }
+        for k in &self.known_broken {
+            out += &format!("  known broken: {} ({})\n", k.id(), k.reason);
         }
         out
     }
@@ -278,6 +375,12 @@ pub struct Selector {
 }
 
 impl Selector {
+    /// Check if this selector names `test` on `board` exactly, as
+    /// `<test>@<board>`.
+    fn is_exactly(&self, test: &TestCase, board: &Board) -> bool {
+        self.test.is_some_and(|t| t.id == test.id) && self.board.is_some_and(|b| b == board)
+    }
+
     /// Check if this selector matches `test` on `board`.
     fn matches(&self, test: &TestCase, board: &Board) -> bool {
         self.test.is_none_or(|t| t.id == test.id) && self.board.is_none_or(|b| b == board)
@@ -345,6 +448,7 @@ mod tests {
         let empty = Plan {
             artifacts: BTreeMap::new(),
             tests: Vec::new(),
+            known_broken: Vec::new(),
         };
         let selection = Selection {
             tests: vec!["hello_world@allboards".parse().unwrap()],
@@ -354,6 +458,46 @@ mod tests {
             error.to_string().contains("matches no planned test"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn known_broken_tests_are_left_out_with_their_reason() {
+        let plan = Plan::compute(&Selection::default()).unwrap();
+        let id = "lua_hello@qemu_rv64_virt";
+        assert!(plan.tests.iter().all(|t| t.id() != id));
+        let broken = plan.known_broken.iter().find(|k| k.id() == id).unwrap();
+        assert!(!broken.reason.is_empty());
+        // Selecting other tests also leaves it out of the known-broken tests:
+        let plan = Plan::compute(&Selection {
+            tests: vec!["hello_world@allboards".parse().unwrap()],
+        })
+        .unwrap();
+        assert!(plan.known_broken.is_empty());
+    }
+
+    #[test]
+    fn known_broken_tests_run_when_selected_exactly() {
+        let plan = Plan::compute(&Selection {
+            tests: vec!["lua_hello@qemu_rv64_virt".parse().unwrap()],
+        })
+        .unwrap();
+        let ids: Vec<String> = plan.tests.iter().map(PlannedTest::id).collect();
+        assert_eq!(ids, ["lua_hello@qemu_rv64_virt"]);
+        assert!(plan.known_broken.is_empty());
+    }
+
+    #[test]
+    fn selecting_a_test_a_board_cannot_run_names_the_reason() {
+        let error = |selector: &str| {
+            let selection = Selection {
+                tests: vec![selector.parse().unwrap()],
+            };
+            Plan::compute(&selection).err().unwrap().to_string()
+        };
+        let missing = error("ipc_rot13@hifive1");
+        assert!(missing.contains("does not provide Ipc"), "{missing}");
+        let limited = error("stack_size_test02@hifive1");
+        assert!(limited.contains("does not admit the test"), "{limited}");
     }
 
     #[test]

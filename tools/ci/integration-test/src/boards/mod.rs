@@ -9,7 +9,7 @@ pub mod helpers;
 pub mod hifive1;
 pub mod qemu_rv64_virt;
 
-use crate::test_cases::Requirement;
+use crate::test_cases::{Requirement, TestCase};
 use anyhow::{Result, anyhow};
 use std::collections::HashMap;
 use std::path::Path;
@@ -57,6 +57,15 @@ pub struct Board {
     /// Entries can reference variables from libtock-c's `Configuration.mk` as
     /// those get expanded by the call to `make`.
     pub libtock_c_targets: &'static [&'static str],
+    /// Features which the board provides to tests, beyond its console.
+    pub features: &'static [Feature],
+    /// Check if the board admits a test which it provides all requirements of,
+    /// or return the reason it does not.
+    ///
+    /// This is for limits of the board other than missing features, such as
+    /// the number of apps its kernel can load. Most boards admit every test
+    /// ([`admit_all`]).
+    pub admits: fn(&TestCase) -> Result<(), String>,
     /// Upper bounds on the duration of certain board-specific operations.
     pub timing: Timing,
     /// Open the board for running tests, with the Tock repository at the given
@@ -82,6 +91,28 @@ pub struct Timing {
     pub expect: Duration,
 }
 
+/// Feature of a board, beyond its console, which tests may require.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Feature {
+    /// The kernel has the IPC driver.
+    Ipc,
+}
+
+/// Admit every test (see [`Board::admits`]).
+pub fn admit_all(_: &TestCase) -> Result<(), String> {
+    Ok(())
+}
+
+/// Admit the tests which install at most `N` apps (see [`Board::admits`]).
+pub fn admit_up_to_apps<const N: usize>(test: &TestCase) -> Result<(), String> {
+    match test.apps.len() {
+        n if n > N => Err(format!(
+            "the test installs {n} apps, but the board loads up to {N}"
+        )),
+        _ => Ok(()),
+    }
+}
+
 impl Board {
     /// Look up a board in [`BOARDS`] by name.
     ///
@@ -101,6 +132,7 @@ impl Board {
     pub fn provides(&self, requirement: Requirement) -> bool {
         match requirement {
             Requirement::Uart => true,
+            Requirement::Feature(feature) => self.features.contains(&feature),
         }
     }
 }

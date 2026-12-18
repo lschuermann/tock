@@ -161,7 +161,16 @@ static TEST: TestCase = TestCase {
 Each test case specifies a unique name, the particular features of a board it
 requires (such as a connection to the board's UART console), and the `libtock-c`
 apps that should run on that board. It then defines a sequence of steps that
-execute in sequence, defined in `src/test_cases/steps.rs`.
+execute in sequence, defined in `src/test_cases/step.rs`.
+
+A test runs on every board which provides all of its requirements, and which
+admits it (`Board::admits`, for limits such as the number of apps a board's
+kernel can load). Thus, a test which a board cannot run is not left out by
+naming the board in the test: instead, the board lacks a `Feature` the test
+requires, or does not admit it. A test which ought to pass on a board, but is
+known to fail there, lists the board in its `known_broken`, with the reason.
+Selections with wildcards leave it out, and `run` reports it as known broken;
+selecting it as `<test>@<board>` runs it anyway.
 
 The integration test harness works using three stages:
 1. A *plan* stage (`plan` subcommand), which produces a plan document containing

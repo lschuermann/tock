@@ -5,7 +5,7 @@
 //! QEMU `virt` machine with a 64-bit RISC-V CPU.
 
 use crate::boards::families::qemu::{Boot, Layout, Qemu, TIMING};
-use crate::boards::{BOARDS, Board};
+use crate::boards::{BOARDS, Board, Feature, admit_all};
 
 #[linkme::distributed_slice(BOARDS)]
 pub static QEMU_RV64_VIRT: Board = Board {
@@ -13,6 +13,8 @@ pub static QEMU_RV64_VIRT: Board = Board {
     dir: "boards/configurations/qemu_rv64_virt/qemu_rv64_virt-test-ci",
     kernel: "target/riscv64imac-unknown-none-elf/release/qemu_rv64_virt-test-ci.bin",
     libtock_c_targets: &["$(QEMU_RV64_VIRT_TOCK_TARGETS)"],
+    features: &[Feature::Ipc],
+    admits: admit_all,
     timing: TIMING,
     open: |tock| {
         Box::new(Qemu::new(
