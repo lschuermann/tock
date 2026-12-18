@@ -5,7 +5,7 @@
 //! HiFive1 Rev B, emulated by QEMU's `sifive_e` machine.
 
 use crate::boards::families::qemu::{Boot, Layout, Qemu, TIMING};
-use crate::boards::{BOARDS, Board, admit_up_to_apps};
+use crate::boards::{BOARDS, Board, Feature, admit_up_to_apps};
 
 #[linkme::distributed_slice(BOARDS)]
 pub static HIFIVE1: Board = Board {
@@ -13,7 +13,7 @@ pub static HIFIVE1: Board = Board {
     dir: "boards/hifive1",
     kernel: "target/riscv32imac-unknown-none-elf/release/hifive1.elf",
     libtock_c_targets: &["rv32imac|rv32imac.0x20040080.0x80002800|0x20040080|0x80002800"],
-    features: &[],
+    features: &[Feature::ProcessConsole],
     // The apps are not position-independent, and libtock-c builds them for
     // one address. The kernel leaves apps 6 KiB of its 16 KiB of RAM:
     admits: |test| {

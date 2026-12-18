@@ -3,19 +3,30 @@
 // Copyright Tock Contributors 2026.
 
 mod step;
+mod util;
 
 // Test definitions in modules:
+mod boot;
+mod c_hello_and_printf_long;
+mod console;
+mod exit;
 mod hello_loop;
 mod hello_world;
+mod hello_world_process_console;
 mod ipc_rot13;
 mod lua_hello;
 mod malloc_test01;
 mod malloc_test02;
 mod printf_long;
+mod process_console_help;
+mod process_console_list;
+mod process_console_restart;
+mod process_console_stop_start;
 mod stack_size_test01;
 mod stack_size_test02;
+mod unexpected_rx;
 
-pub use step::{Step, TestOutcome, run};
+pub use step::{Ctx, Step, TestOutcome, run};
 
 use crate::boards::{BOARDS, Board, Feature};
 use std::collections::HashMap;
@@ -200,6 +211,9 @@ mod tests {
             names
         };
         assert_eq!(boards("hello_world").len(), BOARDS.len());
+        // hifive1 admits only tests with one app:
+        assert!(!boards("c_hello_and_printf_long").contains(&"hifive1"));
+        assert!(boards("printf_long").contains(&"hifive1"));
     }
 
     #[test]
@@ -207,10 +221,18 @@ mod tests {
         LazyLock::force(&TESTS_BY_ID);
     }
 
+    /// Check that steps which use the console require `Uart`. `Within` steps
+    /// check the resources they use while they run.
     #[test]
     fn console_steps_require_uart() {
+        fn uses_console(step: &Step) -> bool {
+            match *step {
+                Step::Expect(_) | Step::Send(_) | Step::Check(_) => true,
+                Step::Sleep(_) | Step::Within(..) => false,
+            }
+        }
         for tc in TESTS {
-            if tc.steps.iter().any(|s| matches!(s, Step::Expect(_))) {
+            if tc.steps.iter().any(uses_console) {
                 assert!(tc.requires.contains(&Requirement::Uart), "{}", tc.id);
             }
         }
